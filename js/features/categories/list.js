@@ -4,6 +4,7 @@
 // Subscribes to CATEGORIES_CHANGED so any store mutation re-renders.
 
 import { store } from '../../core/store.js';
+import { escapeHtml } from '../../core/dom.js';
 import { EVENTS } from '../../core/events.js';
 import { DEFAULT_CATEGORIES } from '../../core/constants.js';
 import { isIncomeCategory } from './categories.model.js';
@@ -18,12 +19,6 @@ const $log = log('categories/list');
 let host = null;
 let boundEvents = false;
 
-function escapeHtmlSafe(s) {
-    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-function escapeAttrSafe(s) {
-    return escapeHtmlSafe(s).replace(/"/g, '&quot;');
-}
 function cssAttrEscape(s) {
     return String(s).replace(/(["\\])/g, '\\$1');
 }
@@ -41,15 +36,15 @@ function buildCard(name, data, defaultNames) {
         const isDefSub = defaultSubs.includes(sub);
         return `
             <span class="cat-sub-chip${isDefSub ? ' is-default' : ''}">
-                <span class="cat-sub-chip-label">${escapeHtmlSafe(sub)}</span>
-                <button type="button" class="cat-sub-chip-x" data-action="del-sub" data-sub="${escapeAttrSafe(sub)}" title="Remove">×</button>
+                <span class="cat-sub-chip-label">${escapeHtml(sub)}</span>
+                <button type="button" class="cat-sub-chip-x" data-action="del-sub" data-sub="${escapeHtml(sub)}" title="Remove">×</button>
             </span>`;
     }).join('') || `<span class="cat-sub-empty">No subcategories yet</span>`;
 
     card.innerHTML = `
         <div class="cat-card-head">
-            <span class="cat-card-icon">${data.icon || '📁'}</span>
-            <span class="cat-card-name">${escapeHtmlSafe(name)}</span>
+            <span class="cat-card-icon">${escapeHtml(data.icon || '📁')}</span>
+            <span class="cat-card-name">${escapeHtml(name)}</span>
             ${isDefault ? '<span class="cat-card-badge">Default</span>' : ''}
             <span class="cat-card-actions">
                 <button type="button" class="cat-card-btn" data-action="edit-cat" title="Edit name & icon">✏️</button>
@@ -71,7 +66,7 @@ function buildGroup(label, icon, entries, defaultNames) {
     wrap.innerHTML = `
         <div class="cat-group-header">
             <span class="cat-group-icon">${icon}</span>
-            <span class="cat-group-label">${escapeHtmlSafe(label)}</span>
+            <span class="cat-group-label">${escapeHtml(label)}</span>
             <span class="cat-group-count">${entries.length}</span>
         </div>
         <div class="cat-card-grid"></div>

@@ -4,7 +4,8 @@
 
 import { store } from '../../core/store.js';
 import { formatCurrency, getLocalDateString } from '../../core/format.js';
-import { $ } from '../../core/dom.js';
+import { $, escapeHtml } from '../../core/dom.js';
+import { isIncome } from '../expenses/expenses.model.js';
 
 /** @type {any} */ let categoryChart = null;
 /** @type {any} */ let dailyChart = null;
@@ -19,6 +20,11 @@ function generateColors(count) {
     const out = [];
     for (let i = 0; i < count; i++) out.push(BASE_COLORS[i % BASE_COLORS.length]);
     return out;
+}
+
+/** The charts all show spending, so income is left out. */
+function spending() {
+    return store.getState().expenses.filter(e => !isIncome(e));
 }
 
 function currentCurrency() {
@@ -67,7 +73,7 @@ export function renderCategoryChart() {
     if (monthSelect) populateMonthSelector(monthSelect);
     const selectedMonth = monthSelect ? monthSelect.value : 'all';
 
-    const { expenses } = store.getState();
+    const expenses = spending();
     let filtered = expenses;
     if (selectedMonth !== 'all') {
         filtered = expenses.filter(e => (e.date || '').substring(0, 7) === selectedMonth);
@@ -129,7 +135,7 @@ export function renderDailyChart() {
     if (monthSelect) populateMonthSelector(monthSelect);
     const selectedMonth = monthSelect ? monthSelect.value : 'all';
 
-    const { expenses } = store.getState();
+    const expenses = spending();
     const days = [];
 
     if (selectedMonth !== 'all') {
@@ -206,7 +212,7 @@ export function renderMonthlyChart() {
     if (!canvas || typeof Chart === 'undefined') return;
     const ctx = canvas.getContext('2d');
 
-    const { expenses } = store.getState();
+    const expenses = spending();
     const months = [];
     const monthlyTotals = {};
     const today = new Date();
@@ -322,8 +328,8 @@ export function updateAnalyticsInsights() {
         item.innerHTML = `
             <span class="drain-rank">${medals[i]}</span>
             <div class="drain-info">
-                <span class="drain-name">${catData.icon} ${subName}</span>
-                <span class="drain-meta">${data.count} transaction${data.count > 1 ? 's' : ''} · ${catName}</span>
+                <span class="drain-name">${escapeHtml(catData.icon)} ${escapeHtml(subName)}</span>
+                <span class="drain-meta">${data.count} transaction${data.count > 1 ? 's' : ''} · ${escapeHtml(catName)}</span>
             </div>
             <span class="drain-amount">${formatCurrency(data.total, currency)}</span>
         `;

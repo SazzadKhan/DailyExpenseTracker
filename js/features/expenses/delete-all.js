@@ -12,7 +12,8 @@ import { $ } from '../../core/dom.js';
 import { showToast } from '../../core/toast.js';
 import { storage } from '../../services/storage.js';
 import { dialog } from '../../services/dialog.js';
-import { pullFromCloud, updateSyncStatus } from '../sync/index.js';
+import { pullFromCloud, syncChange } from '../sync/index.js';
+import { getQueue } from '../sync/queue.js';
 import * as actions from './actions.js';
 
 export async function handleDeleteAll() {
@@ -59,16 +60,11 @@ export async function handleDeleteAll() {
         });
         if (!ok) return;
         actions.setAll([]);
-        try {
-            updateSyncStatus('syncing');
-            await storage.deleteAllExpenses();
-            updateSyncStatus('synced');
-        } catch (e) {
-            console.error(e);
-            updateSyncStatus('error');
+        await syncChange({ action: 'delete', id: 'all' }, () => storage.deleteAllExpenses());
+        if (getQueue().some(i => i.id === 'all')) {
             await dialog.alert({
-                title: 'Sheet not cleared',
-                message: 'Local data was cleared, but the Google Sheet could not be cleared. Please try again from the Profile page (Pull / Push).',
+                title: 'Sheet not cleared yet',
+                message: 'Local data was cleared, but your Google Sheet could not be reached. It will be cleared the next time this device syncs.',
                 tone: 'error'
             });
         }

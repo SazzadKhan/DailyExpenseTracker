@@ -5,15 +5,18 @@ import { normalizeDateString } from '../../core/format.js';
 import { DEFAULT_CATEGORIES, STORAGE_KEYS } from '../../core/constants.js';
 import { storage } from '../../services/storage.js';
 import { log } from '../../core/log.js';
-import { getQueue, saveQueue } from '../expenses/actions.js';
+import { getQueue, enqueue, dequeue } from './queue.js';
 import { saveExpenses, saveSettings as persistSettings, saveCategories as persistCategories } from '../../services/local-store.js';
 import { dialog } from '../../services/dialog.js';
 import { showToast } from '../../core/toast.js';
-import { resolveConflictQueue } from './sync.model.js';
+import { resolveConflictQueue, replayChanges, mergeCategories } from './sync.model.js';
 
 const $log = log('sync');
 
 const AUTO_PULL_INTERVAL_MS = 5 * 60 * 1000;
+
+/** Edit/delete rows one by one up to this many; rewrite the sheet beyond it. */
+const MAX_ROW_EDITS = 10;
 
 /** @type {Date|null} */
 let lastSyncTime = (() => {
@@ -36,7 +39,17 @@ function setLastSyncTime(date) {
     } catch (_) {}
 }
 
-let isSyncing = false;
+/**
+ * One conversation with the sheet at a time, across all tabs of this browser.
+ * Otherwise a pull and a save can both write the same new row.
+ */
+let lastInLine = Promise.resolve();
+function withSyncLock(fn) {
+    if (navigator.locks) return navigator.locks.request('expense-sync', fn);
+    const run = lastInLine.then(fn);
+    lastInLine = run.catch(() => {});
+    return run;
+}
 
 export function getLastSyncTime() { return lastSyncTime; }
 
@@ -74,67 +87,79 @@ export function updateSyncStatus(status) {
     }
 }
 
-/** Pull all data from the cloud backend into the store. */
-export async function pullFromCloud() {
-    if (!storage.isCloud() || isSyncing) return;
-    isSyncing = true;
+/**
+ * Sync a change the user just made. It is remembered first, then sent, and
+ * forgotten only when the sheet has it. Never rejects.
+ * @param {object|object[]} changes  queue item(s), see SyncQueueItem
+ * @param {() => Promise<any>} [send]  sends exactly this change; leave out for
+ *   bulk changes, which are merged into the sheet in one go.
+ */
+export async function syncChange(changes, send) {
+    const queued = enqueue([].concat(changes));
+    if (!queued.length || !storage.isCloud()) return;
+    const mine = queued[0].key;
+
+    const sent = send && await withSyncLock(async () => {
+        // Older changes go first, and a pull may already have delivered this one.
+        if (getQueue()[0]?.key !== mine) return false;
+        try {
+            await send();
+            dequeue(queued);
+            return true;
+        } catch (err) {
+            $log.warn('save did not reach the sheet; will retry', err);
+            return false;
+        }
+    });
+    if (!sent) await withSyncLock(() => getQueue().some(i => i.key === mine) && pull());
+}
+
+/** Pull from the cloud, merging in every change that hasn't been sent yet. */
+export function pullFromCloud() {
+    return withSyncLock(() => pull({ announce: true }));
+}
+
+/** Only call while holding the sync lock. */
+async function pull({ announce = false } = {}) {
+    if (!storage.isCloud()) return;
     updateSyncStatus('syncing');
 
     try {
         const data = await storage.pullAll();
         if (data) {
             const incoming = Array.isArray(data.expenses) ? data.expenses : [];
-            const remoteExpenses = incoming.map(exp => {
+            const remote = incoming.map(exp => {
                 if (exp.date) exp.date = normalizeDateString(exp.date);
                 return exp;
             });
 
             const queue = getQueue();
-            let finalExpenses = remoteExpenses;
-            let wroteBackToCloud = false;
+            const merged = queue.length
+                ? await resolveConflictQueue(remote, queue, lastSyncTime, (opts) => dialog.confirm(opts))
+                : remote;
 
-            if (queue.length > 0) {
-                $log.info(`Sync queue has ${queue.length} items; starting conflict resolution`);
-                finalExpenses = await resolveConflictQueue(remoteExpenses, queue, lastSyncTime, (opts) => dialog.confirm(opts));
-                wroteBackToCloud = true;
-            }
+            // Reading and asking takes time. Whatever the user did meanwhile is
+            // newer than `merged`, so put it on top; it gets sent on its own.
+            const unsent = getQueue();
+            const expenses = replayChanges(merged, unsent.slice(queue.length));
 
-            // Save the merged list locally
-            saveExpenses(finalExpenses);
-            store.update({ expenses: finalExpenses }, EVENTS.EXPENSES_CHANGED);
+            const local = store.getState();
+            const settings = isFilled(data.settings) && !unsent.some(i => i.action === 'settings')
+                ? { ...local.settings, ...data.settings }
+                : local.settings;
+            const categories = pickCategories(data.categories, local.categories, unsent);
 
-            // Settings
-            const currentSettings = store.getState().settings;
-            let settings = currentSettings;
-            if (data.settings && Object.keys(data.settings).length > 0) {
-                settings = { ...currentSettings, ...data.settings };
-                persistSettings(settings);
-            } else {
-                storage.saveSettings(currentSettings);
-            }
-            store.update({ settings }, EVENTS.SETTINGS_CHANGED);
+            saveExpenses(expenses);
+            persistSettings(settings);
+            persistCategories(categories);
+            store.update({ expenses, settings, categories },
+                EVENTS.EXPENSES_CHANGED, EVENTS.SETTINGS_CHANGED, EVENTS.CATEGORIES_CHANGED);
 
-            // Categories
-            const currentCategories = store.getState().categories;
-            let categories = currentCategories;
-            if (data.categories && Object.keys(data.categories).length > 0) {
-                categories = data.categories;
-                if (!categories.Income) {
-                    categories.Income = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES.Income));
-                    storage.saveCategories(categories);
-                }
-                persistCategories(categories);
-            } else {
-                storage.saveCategories(currentCategories);
-            }
-            store.update({ categories }, EVENTS.CATEGORIES_CHANGED);
-
-            // If we processed offline changes, write the merged results back to Google Sheets
-            if (wroteBackToCloud) {
-                await storage.replaceAllExpenses(finalExpenses);
-                saveQueue([]); // Only safe to drop the queue once the cloud write-back succeeded
-                showToast('Offline sync resolved successfully!');
-            }
+            if (settings === local.settings) await storage.saveSettings(settings);
+            if (categories !== data.categories) await storage.saveCategories(categories);
+            await writeChanges(remote, merged);
+            dequeue(queue); // Only safe once the sheet has all of it.
+            if (queue.length && announce) showToast('Offline sync resolved successfully!');
         }
 
         setLastSyncTime(new Date());
@@ -142,35 +167,70 @@ export async function pullFromCloud() {
     } catch (err) {
         $log.error('pull failed', err);
         updateSyncStatus('error');
-    } finally {
-        isSyncing = false;
     }
 }
 
-/** Push the current store snapshot to the cloud backend. */
-export async function pushAllToCloud() {
-    if (!storage.isCloud() || isSyncing) return;
-    isSyncing = true;
-    updateSyncStatus('syncing');
-    try {
-        const { expenses, settings, categories } = store.getState();
-        await storage.pushAll({ expenses, settings, categories });
-        saveQueue([]); // Clear any pending sync items if wholesale overwrite succeeds
-        setLastSyncTime(new Date());
-        updateSyncStatus('synced');
-    } catch (err) {
-        $log.error('push failed', err);
-        updateSyncStatus('error');
-    } finally {
-        isSyncing = false;
+const isFilled = (obj) => !!obj && Object.keys(obj).length > 0;
+
+function pickCategories(remote, local, unsent) {
+    const changes = unsent.filter(i => i.action === 'categories');
+    let picked = remote;
+    if (!isFilled(remote) || changes.some(i => !i.merge)) picked = local;
+    else if (changes.length) picked = mergeCategories(remote, local);
+    return picked.Income
+        ? picked
+        : { ...picked, Income: structuredClone(DEFAULT_CATEGORIES.Income) };
+}
+
+/**
+ * Bring the sheet from `remote` to `merged`, touching only the rows that
+ * differ, so a row another device adds in the meantime is left alone.
+ */
+async function writeChanges(remote, merged) {
+    const untouched = new Set(remote);
+    const remoteIds = new Set(remote.map(e => String(e.id)));
+    const mergedIds = new Set(merged.map(e => String(e.id)));
+    const edited  = merged.filter(e => remoteIds.has(String(e.id)) && !untouched.has(e));
+    const deleted = remote.filter(e => !mergedIds.has(String(e.id)));
+    const added   = merged.filter(e => !remoteIds.has(String(e.id)));
+
+    if (edited.length + deleted.length > MAX_ROW_EDITS) {
+        await storage.replaceAllExpenses(merged);
+        return;
     }
+    for (const e of edited)  await storage.updateExpense(e);
+    for (const e of deleted) await storage.deleteExpense(e.id);
+    if (added.length) await storage.addExpenses(added);
+}
+
+/** Overwrite the sheet with this device's data (Profile → "Push to sheet"). */
+export function pushAllToCloud() {
+    return withSyncLock(async () => {
+        if (!storage.isCloud()) return;
+        updateSyncStatus('syncing');
+        try {
+            const queue = getQueue();
+            const { expenses, settings, categories } = store.getState();
+            await storage.pushAll({ expenses, settings, categories });
+            dequeue(queue);
+            setLastSyncTime(new Date());
+            updateSyncStatus('synced');
+        } catch (err) {
+            $log.error('push failed', err);
+            updateSyncStatus('error');
+        }
+    });
 }
 
 export function mount() {
+    let autoPull = null;
+    const pullUnlessBusy = () => {
+        if (!storage.isCloud() || autoPull) return;
+        autoPull = pullFromCloud().finally(() => { autoPull = null; });
+    };
+
     // Auto-pull every 5 minutes when signed in.
-    setInterval(() => {
-        if (storage.isCloud()) pullFromCloud();
-    }, AUTO_PULL_INTERVAL_MS);
+    setInterval(pullUnlessBusy, AUTO_PULL_INTERVAL_MS);
 
     // Mirror sync errors / status pings emitted via the store (future).
     store.subscribe(EVENTS.SYNC_STATUS_CHANGED, (state) => {
@@ -178,10 +238,18 @@ export function mount() {
     });
 
     // Auto-sync when returning online
-    window.addEventListener('online', () => {
-        if (storage.isCloud()) {
-            $log.info('Connection restored; auto-syncing');
-            pullFromCloud();
-        }
+    window.addEventListener('online', pullUnlessBusy);
+
+    // Another tab saved something: show it here too, otherwise this tab's next
+    // save would write its own outdated list over it.
+    const shared = {
+        [STORAGE_KEYS.EXPENSES]:   ['expenses',   EVENTS.EXPENSES_CHANGED],
+        [STORAGE_KEYS.CATEGORIES]: ['categories', EVENTS.CATEGORIES_CHANGED],
+        [STORAGE_KEYS.SETTINGS]:   ['settings',   EVENTS.SETTINGS_CHANGED]
+    };
+    window.addEventListener('storage', (e) => {
+        if (!e.newValue || !shared[e.key]) return;
+        const [field, event] = shared[e.key];
+        store.update({ [field]: JSON.parse(e.newValue) }, event);
     });
 }

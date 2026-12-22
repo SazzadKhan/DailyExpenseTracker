@@ -45,6 +45,7 @@
             acceptSuggestionIn, dismissSuggestionIn, applyDecay
         } from '../js/features/assistant/learned.js';
         import { DEFAULT_CATEGORIES } from '../js/core/constants.js';
+        import { runAppTests } from './app-tests.js';
 
         const results = [];
         function t(name, fn) {
@@ -779,6 +780,8 @@
                 assertEq('Shopping›Other' in data.words.foo, false);
                 assertEq(data.decayedAt, today);
             });
+
+            await runAppTests({ tAsync, assert, assertEq });
 
             renderResults();
         })();

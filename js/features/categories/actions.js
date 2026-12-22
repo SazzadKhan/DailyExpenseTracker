@@ -1,18 +1,16 @@
 // js/features/categories/actions.js
 // Category CRUD orchestration: validate → store update → local persist →
-// cloud sync (best-effort) → legacy global sync. Returns the new categories
+// cloud sync (retried until it lands). Returns the new categories
 // object so UI flows can sequence follow-up work.
 
 import { store } from '../../core/store.js';
 import { EVENTS } from '../../core/events.js';
 import { saveCategories, saveExpenses } from '../../services/local-store.js';
 import { storage } from '../../services/storage.js';
-import { pushAllToCloud } from '../sync/index.js';
-import { log } from '../../core/log.js';
-
-const $log = log('categories/actions');
+import { syncChange } from '../sync/index.js';
 
 function commit(nextCats, nextExpenses) {
+    const prevExpenses = store.getState().expenses || [];
     const patch = { categories: nextCats };
     const events = [EVENTS.CATEGORIES_CHANGED];
     if (nextExpenses) {
@@ -22,13 +20,13 @@ function commit(nextCats, nextExpenses) {
     store.update(patch, ...events);
     saveCategories(nextCats);
     if (nextExpenses) saveExpenses(nextExpenses);
-    try { storage.saveCategories(nextCats); }
-    catch (err) { $log.warn('cloud saveCategories failed', err); }
-    if (nextExpenses && storage.isCloud?.()) {
-        // Bulk-migrated expenses need a full push; per-row updateExpense calls
-        // would be O(n) round-trips. The user is signed in, so this is fine.
-        try { pushAllToCloud(); }
-        catch (err) { $log.warn('pushAllToCloud failed', err); }
+    if (nextExpenses) {
+        const moved = nextExpenses
+            .map((expense, i) => ({ action: 'update', id: expense.id, expense, base: prevExpenses[i] }))
+            .filter(item => item.expense !== item.base);
+        syncChange([{ action: 'categories' }, ...moved]);
+    } else {
+        syncChange({ action: 'categories' }, () => storage.saveCategories(nextCats));
     }
     return nextCats;
 }

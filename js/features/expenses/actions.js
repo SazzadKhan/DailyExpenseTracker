@@ -2,16 +2,14 @@
 // Expense CRUD orchestration: validate → store update → local persist →
 // cloud sync (best-effort). Each action returns the NEW list.
 //
-// Cloud sync: uses the storage facade from js/services/storage.js.
-// Failures are swallowed and logged — the local truth has already been
-// written, and the existing cloud layer handles its own retry/queue.
+// Cloud sync: syncChange() (features/sync) remembers the change until the
+// user's sheet has it, so a failed or interrupted save is retried later.
 
 import { store } from '../../core/store.js';
 import { EVENTS } from '../../core/events.js';
-import { STORAGE_KEYS } from '../../core/constants.js';
 import { saveExpenses } from '../../services/local-store.js';
 import { storage } from '../../services/storage.js';
-import { log } from '../../core/log.js';
+import { syncChange } from '../sync/index.js';
 import {
     validateExpense,
     addExpense   as modelAdd,
@@ -23,44 +21,20 @@ import {
 /** @typedef {import('../../core/schema.js').Expense} Expense */
 /** @typedef {import('../../core/schema.js').SyncQueueItem} SyncQueueItem */
 
-const $log = log('expenses/actions');
-
-export function getQueue() {
-    try {
-        const raw = localStorage.getItem(STORAGE_KEYS.SYNC_QUEUE);
-        return raw ? JSON.parse(raw) : [];
-    } catch (_) {
-        return [];
-    }
-}
-
-export function saveQueue(queue) {
-    try {
-        localStorage.setItem(STORAGE_KEYS.SYNC_QUEUE, JSON.stringify(queue));
-    } catch (_) {}
-    store.update({ syncQueue: queue }, EVENTS.SYNC_QUEUE_CHANGED);
-}
-
-export function addToQueue(item) {
-    if (!storage.isCloud()) return;
-    const queue = getQueue();
-    queue.push(item);
-    saveQueue(queue);
-}
-
-function commit(nextList, cloudOp, queueItem = null) {
+/**
+ * @param {Expense[]} nextList
+ * @param {Partial<SyncQueueItem>} [change]  what to sync, if anything
+ * @param {() => Promise<any>} [send]        how to send just this change
+ */
+function commit(nextList, change, send) {
     store.update({ expenses: nextList }, EVENTS.EXPENSES_CHANGED);
     saveExpenses(nextList);
-    if (typeof cloudOp === 'function') {
-        Promise.resolve(cloudOp()).catch(err => {
-            $log.warn('cloud sync failed (local already saved), adding to queue', err);
-            if (queueItem) {
-                addToQueue(queueItem);
-            }
-        });
-    }
+    if (change) syncChange(change, send);
     return nextList;
 }
+
+/** The entry as it was before this change — lets sync spot real conflicts. */
+const before = (id) => store.getState().expenses.find(e => String(e.id) === String(id));
 
 /**
  * Validate raw form input, append the expense, persist, and sync.
@@ -77,13 +51,8 @@ export function add(input, opts = {}) {
     if (!v.ok) return v;
 
     const list = modelAdd(s.expenses, v.expense);
-    const queueItem = {
-        action: 'add',
-        id: v.expense.id,
-        expense: v.expense,
-        timestamp: v.expense.timestamp
-    };
-    commit(list, () => storage.addExpense(v.expense), queueItem);
+    commit(list, { action: 'add', id: v.expense.id, expense: v.expense },
+        () => storage.addExpense(v.expense));
     return { ok: true, expense: v.expense, list };
 }
 
@@ -103,13 +72,8 @@ export function update(input, opts = {}) {
     if (!v.ok) return v;
 
     const list = modelUpdate(s.expenses, v.expense);
-    const queueItem = {
-        action: 'update',
-        id: v.expense.id,
-        expense: v.expense,
-        timestamp: v.expense.timestamp
-    };
-    commit(list, () => storage.updateExpense(v.expense), queueItem);
+    commit(list, { action: 'update', id: v.expense.id, expense: v.expense, base: before(v.expense.id) },
+        () => storage.updateExpense(v.expense));
     return { ok: true, expense: v.expense, list };
 }
 
@@ -121,13 +85,8 @@ export function update(input, opts = {}) {
 export function remove(id) {
     const s = store.getState();
     const list = modelDelete(s.expenses, id);
-    const queueItem = {
-        action: 'delete',
-        id: String(id),
-        timestamp: new Date().toISOString()
-    };
-    commit(list, () => storage.deleteExpense(String(id)), queueItem);
-    return list;
+    return commit(list, { action: 'delete', id: String(id), base: before(id) },
+        () => storage.deleteExpense(String(id)));
 }
 
 /**
@@ -135,22 +94,16 @@ export function remove(id) {
  * @returns {Expense[]} empty list
  */
 export function removeAll() {
-    const list = modelDeleteAll();
-    const queueItem = {
-        action: 'delete',
-        id: 'all',
-        timestamp: new Date().toISOString()
-    };
-    commit(list, () => storage.deleteAllExpenses(), queueItem);
-    return list;
+    return commit(modelDeleteAll(), { action: 'delete', id: 'all' },
+        () => storage.deleteAllExpenses());
 }
 
 /**
- * Replace the entire list. Used after CSV import or cloud pull.
- * Skips validation — the caller is responsible for it.
+ * Replace the entire list on this device. Skips validation and sync — the
+ * caller is responsible for both.
  * @param {Expense[]} list
  * @returns {Expense[]}
  */
 export function setAll(list) {
-    return commit(Array.isArray(list) ? list : [], null);
+    return commit(Array.isArray(list) ? list : []);
 }

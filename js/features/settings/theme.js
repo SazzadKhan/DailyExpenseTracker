@@ -8,6 +8,7 @@ import { THEMES } from '../../core/constants.js';
 import { store } from '../../core/store.js';
 import { EVENTS } from '../../core/events.js';
 import { storage } from '../../services/storage.js';
+import { syncChange } from '../sync/index.js';
 
 /** @param {string} themeName */
 function applyTheme(themeName) {
@@ -24,8 +25,8 @@ function handleChange() {
     if (!sel) return;
     const next = { ...(store.getState().settings || {}), theme: sel.value };
     try { localStorage.setItem('settings', JSON.stringify(next)); } catch (_) {}
-    storage.saveSettings(next);
     store.update({ settings: next }, EVENTS.SETTINGS_CHANGED);
+    syncChange({ action: 'settings' }, () => storage.saveSettings(next));
 }
 
 export function mountTheme() {

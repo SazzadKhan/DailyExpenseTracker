@@ -5,7 +5,7 @@
 //
 // Subscribes to the store; never called manually after a mutation.
 
-import { $ } from '../../core/dom.js';
+import { $, escapeHtml } from '../../core/dom.js';
 import { formatCurrency, formatDate } from '../../core/format.js';
 import { isIncome, selectRecent, selectStats } from './expenses.model.js';
 
@@ -96,14 +96,14 @@ function buildRow(expense, categories, currency) {
     const desc = expense.description || '-';
 
     tr.innerHTML = `
-        <td>${formatDate(expense.date)}</td>
-        <td><span class="category-badge" data-category="${escapeAttr(expense.category)}">${cat.icon} ${escapeHtml(expense.category)}</span></td>
+        <td>${escapeHtml(formatDate(expense.date))}</td>
+        <td><span class="category-badge" data-category="${escapeHtml(expense.category)}">${escapeHtml(cat.icon)} ${escapeHtml(expense.category)}</span></td>
         <td class="subcategory-text">${escapeHtml(expense.subcategory)}</td>
         <td class="${cls}">${display}</td>
-        <td class="description-text" title="${escapeAttr(desc)}">${escapeHtml(desc)}</td>
+        <td class="description-text" title="${escapeHtml(desc)}">${escapeHtml(desc)}</td>
         <td class="action-buttons">
-            <button class="btn-edit" data-action="edit" data-id="${escapeAttr(expense.id)}" title="Edit">✏️</button>
-            <button class="btn-delete" data-action="delete" data-id="${escapeAttr(expense.id)}" title="Delete">🗑️</button>
+            <button class="btn-edit" data-action="edit" data-id="${escapeHtml(expense.id)}" title="Edit">✏️</button>
+            <button class="btn-delete" data-action="delete" data-id="${escapeHtml(expense.id)}" title="Delete">🗑️</button>
         </td>`;
     return tr;
 }
@@ -123,12 +123,12 @@ function buildCard(expense, categories, currency) {
     const display = (inc ? '+ ' : '- ') + formatCurrency(amt, currency);
     const cls = inc ? 'income-amount' : 'expense-amount';
     const desc = expense.description || '';
-    const meta = formatDate(expense.date) + (desc ? ' · ' + escapeHtml(desc) : '');
+    const meta = escapeHtml(formatDate(expense.date) + (desc ? ' · ' + desc : ''));
 
     div.innerHTML = `
-        <div class="expense-card-main" data-category="${escapeAttr(expense.category)}">
+        <div class="expense-card-main" data-category="${escapeHtml(expense.category)}">
             <div class="expense-card-left">
-                <span class="expense-card-icon">${cat.icon}</span>
+                <span class="expense-card-icon">${escapeHtml(cat.icon)}</span>
             </div>
             <div class="expense-card-center">
                 <span class="expense-card-title">${escapeHtml(expense.subcategory)}</span>
@@ -137,18 +137,10 @@ function buildCard(expense, categories, currency) {
             <span class="expense-card-amount ${cls}">${display}</span>
         </div>
         <div class="expense-card-actions">
-            <button class="btn-card-edit" data-action="edit" data-id="${escapeAttr(expense.id)}">✏️ Edit</button>
-            <button class="btn-card-delete" data-action="delete" data-id="${escapeAttr(expense.id)}">🗑️ Delete</button>
+            <button class="btn-card-edit" data-action="edit" data-id="${escapeHtml(expense.id)}">✏️ Edit</button>
+            <button class="btn-card-delete" data-action="delete" data-id="${escapeHtml(expense.id)}">🗑️ Delete</button>
         </div>`;
     return div;
-}
-
-function escapeHtml(s) {
-    return String(s ?? '')
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
-function escapeAttr(s) {
-    return escapeHtml(s).replace(/"/g, '&quot;');
 }
 
 /** Cache DOM nodes once after the document is ready. */

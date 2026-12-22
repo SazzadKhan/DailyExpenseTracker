@@ -8,17 +8,16 @@
 // ./actions.js (setAll for replace, add isn't used here — imported entries
 // already have ids), so EXPENSES_CHANGED fires and list.js re-renders.
 //
-// Cloud sync: setAll skips cloud by design; we call pushAllToCloud() from
-// features/sync after a replace/merge import if signed in.
+// Cloud sync: setAll skips cloud by design; importing hands the new entries to
+// syncChange() so they are merged into the sheet, never written over it.
 
 import { store } from '../../core/store.js';
 import { log } from '../../core/log.js';
 import { dialog } from '../../services/dialog.js';
-import { storage } from '../../services/storage.js';
 import { showToast } from '../../core/toast.js';
 import { normalizeDateString } from '../../core/format.js';
 import { setAll as setAllExpenses } from './actions.js';
-import { pushAllToCloud } from '../sync/index.js';
+import { syncChange } from '../sync/index.js';
 import { checkBudgetAlert } from '../budget/index.js';
 
 const $log = log('expenses/csv');
@@ -74,15 +73,14 @@ export function importFromCSV(file) {
 
     reader.onload = async function (e) {
         try {
-            const content = e.target.result;
-            const lines = content.split('\n').filter(line => line.trim());
+            const rows = parseCSV(e.target.result);
 
-            if (lines.length < 2) {
+            if (rows.length < 2) {
                 await dialog.alert({ title: 'Import failed', message: 'CSV file is empty or has no data rows.', tone: 'error' });
                 return;
             }
 
-            const header = parseCSVLine(lines[0]).map(h => h.toLowerCase().trim());
+            const header = rows[0].map(h => h.toLowerCase());
 
             const dateIdx = header.findIndex(h => h === 'date');
             const categoryIdx = header.findIndex(h => h === 'category');
@@ -100,8 +98,8 @@ export function importFromCSV(file) {
             const newExpenses = [];
             const errors = [];
 
-            for (let i = 1; i < lines.length; i++) {
-                const values = parseCSVLine(lines[i]);
+            for (let i = 1; i < rows.length; i++) {
+                const values = rows[i];
                 if (values.length < 3) continue;
 
                 const date = values[dateIdx]?.trim();
@@ -167,10 +165,10 @@ export function importFromCSV(file) {
 
             setAllExpenses(nextList);
 
-            if (storage.isCloud?.()) {
-                try { pushAllToCloud(); }
-                catch (err) { $log.warn('pushAllToCloud failed', err); }
-            }
+            syncChange([
+                ...(action ? [] : [{ action: 'delete', id: 'all' }]),
+                ...newExpenses.map(expense => ({ action: 'add', id: expense.id, expense }))
+            ]);
 
             checkBudgetAlert();
 
@@ -185,30 +183,42 @@ export function importFromCSV(file) {
     reader.readAsText(file);
 }
 
-// Helper: parse one CSV line, respecting "quoted, values" with "" escapes.
-export function parseCSVLine(line) {
-    const result = [];
-    let current = '';
+/**
+ * Split CSV text into rows of values. Handles quoted commas, quoted line
+ * breaks and "" for a literal quote. Blank lines are skipped.
+ * @param {string} text
+ * @returns {string[][]}
+ */
+export function parseCSV(text) {
+    const rows = [];
+    let row = [];
+    let value = '';
     let inQuotes = false;
+    const endRow = () => {
+        row.push(value.trim());
+        if (row.some(v => v !== '')) rows.push(row);
+        row = [];
+        value = '';
+    };
 
-    for (let i = 0; i < line.length; i++) {
-        const char = line[i];
-        if (char === '"') {
-            if (inQuotes && line[i + 1] === '"') {
-                current += '"';
-                i++;
-            } else {
-                inQuotes = !inQuotes;
-            }
+    for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        if (inQuotes && char === '"') {
+            if (text[i + 1] === '"') { value += '"'; i++; }
+            else inQuotes = false;
+        } else if (char === '"' && value.trim() === '') {
+            inQuotes = true; // only at the start of a value; elsewhere it's text
         } else if (char === ',' && !inQuotes) {
-            result.push(current);
-            current = '';
+            row.push(value.trim());
+            value = '';
+        } else if (char === '\n' && !inQuotes) {
+            endRow();
         } else {
-            current += char;
+            value += char;
         }
     }
-    result.push(current);
-    return result.map(v => v.replace(/^"|"$/g, '').trim());
+    endRow();
+    return rows;
 }
 
 export function mount() {
