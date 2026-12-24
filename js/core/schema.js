@@ -60,6 +60,7 @@ export const SCHEMA_VERSION = 1;
  * @property {Expense} [expense]
  * @property {Expense} [base]     The entry as it was before an update/delete.
  * @property {boolean} [merge]    'categories' only: add ours to the sheet's.
+ * @property {boolean} [tried]    A pull has sent it, but maybe got no answer.
  * @property {string} timestamp
  */
 

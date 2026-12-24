@@ -195,6 +195,15 @@ export const auth = {
         });
     },
 
+    /** Forget the session in this tab only; another tab already ended or replaced it. */
+    dropSession() {
+        this._accessToken = null;
+        this._expiresAt = 0;
+        this._profile = null;
+        try { sessionStorage.removeItem(TOKEN_STORAGE_KEY); } catch (_) { /* ignore */ }
+        this._emit();
+    },
+
     async signOut() {
         const token = this._accessToken;
         this._accessToken = null;

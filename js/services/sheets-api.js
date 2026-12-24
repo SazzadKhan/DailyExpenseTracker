@@ -11,6 +11,7 @@
 // Also mirrored on `window.sheetsApi` for DevTools debugging only.
 
 import { auth } from './auth.js';
+import { STORAGE_KEYS } from '../core/constants.js';
 
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
@@ -89,12 +90,15 @@ const sheetsApi = {
     /**
      * Any failure other than "it's gone" is thrown, not worked around: starting
      * a new sheet because of a hiccup would hide the user's real one.
-     * @returns {Promise<boolean>} true if a new, empty sheet was created
+     * @returns {Promise<boolean>} true if we created this sheet and nobody has
+     *   called markSheetFilled() since, even if that was in an earlier visit
      */
     async findOrCreateSpreadsheet() {
         const profile = auth.getProfile();
         const email = profile ? profile.email : null;
         const cachedKey = _sheetIdKey(email);
+        const isNewKey = STORAGE_KEYS.SHEET_IS_NEW_PREFIX + (email || '');
+        const isNew = () => localStorage.getItem(isNewKey) !== null;
 
         // 1. Try cached id
         const cachedId = localStorage.getItem(cachedKey);
@@ -102,7 +106,7 @@ const sheetsApi = {
             try {
                 await _fetchJson(`${SHEETS_API}/${cachedId}?fields=spreadsheetId`);
                 this._spreadsheetId = cachedId;
-                return false;
+                return isNew();
             } catch (e) {
                 if (e.status !== 404) throw e;
                 console.warn('[sheets] Cached spreadsheet missing, will recreate.', e.message);
@@ -122,10 +126,12 @@ const sheetsApi = {
             this._spreadsheetId = list.files[0].id;
             await this._ensureSheets();
             localStorage.setItem(cachedKey, this._spreadsheetId);
-            return false;
+            return isNew();
         }
 
-        // 3. Create a new spreadsheet
+        // 3. Create a new spreadsheet. Noted first: if we get cut off after this,
+        // the next visit must not take the empty sheet for the user's real data.
+        localStorage.setItem(isNewKey, '1');
         const created = await _fetchJson(SHEETS_API, {
             method: 'POST',
             body: JSON.stringify({
@@ -149,6 +155,11 @@ const sheetsApi = {
         // Cached last: a sheet left without its header gets fixed next time.
         localStorage.setItem(cachedKey, this._spreadsheetId);
         return true;
+    },
+
+    /** This device's entries are in the new sheet, or safely queued for it. */
+    markSheetFilled() {
+        localStorage.removeItem(STORAGE_KEYS.SHEET_IS_NEW_PREFIX + (auth.getProfile()?.email || ''));
     },
 
     // Make sure both sheets exist + header row is present.

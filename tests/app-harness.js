@@ -28,7 +28,10 @@ class FakeStorage {
     key(i) { return [...this.#map.keys()][i] ?? null; }
     getItem(k) { return this.#map.has(String(k)) ? this.#map.get(String(k)) : null; }
     setItem(k, v) {
-        if (this.full) throw new DOMException('full', 'QuotaExceededError');
+        // Like a browser: a full storage still accepts a value that got smaller.
+        if (this.full && String(v).length > (this.getItem(k) ?? '').length) {
+            throw new DOMException('full', 'QuotaExceededError');
+        }
         this.#map.set(String(k), String(v));
         this.onchange?.(String(k), String(v));
     }
@@ -43,7 +46,7 @@ const colIndex = (letter) => letter.charCodeAt(0) - 65;
 export class FakeGoogle {
     constructor() {
         this.online = true;
-        /** @type {Map<string, {name:string, tabs:Record<string, any[][]>}>} */
+        /** @type {Map<string, {name:string, owner:string, tabs:Record<string, any[][]>}>} */
         this.files = new Map();
         this.rules = [];
         this.requests = [];
@@ -55,6 +58,7 @@ export class FakeGoogle {
         const id = `sheet${this.nextId++}`;
         this.files.set(id, {
             name: `Daily Expense Tracker - ${email}`,
+            owner: email,
             tabs: {
                 Expenses: [HEADERS, ...expenses.map(e => HEADERS.map(h => e[h] ?? ''))],
                 Meta: Object.entries(meta).map(([k, v]) => [k, JSON.stringify(v)])
@@ -101,30 +105,31 @@ export class FakeGoogle {
         });
         if (rule?.status) return reply(rule.status, { error: 'injected' });
         if (rule?.before) await rule.before();
-        const result = this.#handle(method, new URL(url), opts.body ? JSON.parse(opts.body) : null);
+        const user = /^Bearer token:(.*)$/.exec(opts.headers?.Authorization)?.[1];
+        const result = this.#handle(method, new URL(url), opts.body ? JSON.parse(opts.body) : null, user);
         if (rule?.dropReply) throw new TypeError('Failed to fetch');
         return result;
     }
 
-    #handle(method, url, body) {
+    #handle(method, url, body, user) {
         const path = decodeURIComponent(url.pathname);
         if (url.host === 'www.googleapis.com' && path === '/oauth2/v3/userinfo') {
-            return reply(200, { email: this.user, name: this.user, sub: this.user });
+            return reply(200, { email: user, name: user, sub: user });
         }
         if (path === '/drive/v3/files') {
             const name = /name='([^']*)'/.exec(url.searchParams.get('q'))[1];
-            const files = [...this.files].filter(([, f]) => f.name === name).map(([id, f]) => ({ id, name: f.name }));
+            const files = [...this.files].filter(([, f]) => f.name === name && f.owner === user).map(([id, f]) => ({ id, name: f.name }));
             return reply(200, { files: files.slice(0, 1) });
         }
         if (path === '/v4/spreadsheets' && method === 'POST') {
             const id = `sheet${this.nextId++}`;
-            this.files.set(id, { name: body.properties.title, tabs: { Expenses: [], Meta: [] } });
+            this.files.set(id, { name: body.properties.title, owner: user, tabs: { Expenses: [], Meta: [] } });
             return reply(200, { spreadsheetId: id });
         }
 
         const m = /^\/v4\/spreadsheets\/([^/:]+)(.*)$/.exec(path);
         const file = m && this.files.get(m[1]);
-        if (!file) return reply(404, { error: 'not found' });
+        if (!file || file.owner !== user) return reply(404, { error: 'not found' });
         const rest = m[2];
 
         if (rest === '') {
@@ -220,7 +225,6 @@ export class Device {
     /** Put the device in the state left behind by an earlier signed-in visit. */
     signedInBefore(email, expenses = []) {
         this.googleUser = email;
-        this.google.user = email;
         this.put('authMode', 'google');
         this.put('lastSignedInEmail', email);
         this.put(`cloudMigrated:${email}`, '1');
@@ -234,11 +238,12 @@ export class Device {
         // Like a browser: only the *other* tabs of the same device hear about it.
         for (const tab of this.tabs) {
             if (tab.win === this.writer) continue;
-            setTimeout(() => tab.win.dispatchEvent(new tab.win.StorageEvent('storage', { key, newValue })), 0);
+            setTimeout(() => tab.win?.dispatchEvent(new tab.win.StorageEvent('storage', { key, newValue })), 0);
         }
     }
 
-    async open() {
+    /** @param {FakeStorage} [session] a closed tab's `session`, to act out a reload */
+    async open(session = new FakeStorage()) {
         const device = this;
         const html = (await (await fetch(new URL('index.html', ROOT))).text())
             .replace(/<script src="https:[^>]*><\/script>/g, '')
@@ -258,7 +263,7 @@ export class Device {
             });
             const realLocks = win.navigator.locks;
             Object.defineProperty(win, 'localStorage', { value: local });
-            Object.defineProperty(win, 'sessionStorage', { value: new FakeStorage() });
+            Object.defineProperty(win, 'sessionStorage', { value: session });
             // Real locks are per-browser; keep separate fake devices independent.
             Object.defineProperty(win.navigator, 'locks', {
                 value: { request: (n, ...a) => realLocks.request(`${device.name}:${n}`, ...a) }
@@ -273,8 +278,7 @@ export class Device {
                         async requestAccessToken() {
                             await device.signInDelay;
                             if (!device.googleUser || !device.google.online) return cfg.error_callback({ type: 'no_session' });
-                            device.google.user = device.googleUser;
-                            cfg.callback({ access_token: 'fake', expires_in: '3600' });
+                            cfg.callback({ access_token: `token:${device.googleUser}`, expires_in: '3600' });
                         }
                     })
                 } } };
@@ -282,7 +286,7 @@ export class Device {
         };
         frame.srcdoc = html;
         document.body.appendChild(frame);
-        const tab = new Tab(device, frame);
+        const tab = new Tab(device, frame, session);
         await until(() => frame.contentWindow.__store, 'app to boot');
         this.tabs.push(tab);
         return tab;
@@ -290,7 +294,7 @@ export class Device {
 }
 
 class Tab {
-    constructor(device, frame) { this.device = device; this.frame = frame; }
+    constructor(device, frame, session) { this.device = device; this.frame = frame; this.session = session; }
     get win() { return this.frame.contentWindow; }
     get doc() { return this.frame.contentDocument; }
 

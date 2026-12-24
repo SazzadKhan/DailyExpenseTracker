@@ -121,6 +121,23 @@ export async function runAppTests({ tAsync, assert, assertEq }) {
         assertEq(names(google.rows(ME)), ['coffee']);
     });
 
+    await t.sync('a save waiting behind a sync that already sent it is not stored twice', async ({ google, phone }) => {
+        google.seed(ME, []);
+        const p = phone().signedInBefore(ME, []);
+        const tab = await p.open();
+        await tab.synced();
+        const slow = google.interfere({ on: /GET .*Expenses!A2:I/, before: () => sleep(60) });
+        const once = google.interfere({ on: /:append/, dropReply: true, before: () => once() });
+        const pulling = tab.pull();
+        await sleep(20);
+        await tab.add('coffee', 5);   // waits its turn; the pull picks it up first
+        await pulling;
+        slow();
+        await sleep(50);
+        await tab.pull();
+        assertEq(names(google.rows(ME)), ['coffee']);
+    });
+
     await t.sync('a request that never answers does not block the next save', async ({ google, phone }) => {
         google.seed(ME, []);
         const p = phone().signedInBefore(ME, []);
@@ -416,6 +433,162 @@ export async function runAppTests({ tAsync, assert, assertEq }) {
         await sheetHas(google, ME, []);
     });
 
+    await t.sync('a sheet re-creation that was cut off still refills it next time', async ({ google, phone }) => {
+        const p = phone().signedInBefore(ME, [entry('old', 1), entry('older', 2)]);
+        const stop = google.interfere({ on: /^PUT .*Expenses!A1/, status: 503 });
+        let tab = await p.open();
+        await tab.ready();
+        assertEq(google.files.size, 1, 'the new sheet exists, half made');
+        tab.close();
+        stop();
+        tab = await p.open();
+        await tab.synced();
+        assertEq(names(tab.expenses()), ['old', 'older']);
+        await sheetHas(google, ME, ['old', 'older']);
+    });
+
+    await t.sync('a full phone storage does not stop entries reaching the sheet', async ({ google, phone }) => {
+        google.seed(ME, [entry('old', 1)]);
+        const p = phone().signedInBefore(ME, [entry('old', 1)]);
+        const tab = await p.open();
+        await tab.synced();
+        p.local.full = true;
+        await tab.add('coffee', 5);
+        await sheetHas(google, ME, ['coffee', 'old']);
+        await tab.importCSV('Date,Category,Amount,Description\n2026-01-11,Shopping,7,imported\n');
+        await tab.answer(/Import 1 entries/, 'ok');
+        await sheetHas(google, ME, ['coffee', 'imported', 'old']);
+        await tab.pull();
+        assertEq(names(tab.expenses()), ['coffee', 'imported', 'old']);
+        assertEq((await tab.module('js/features/sync/queue.js')).getQueue(), [], 'still waiting');
+    });
+
+    /** Two tabs signed in as ME; then one of them switches to OTHER. */
+    const switchedInOneTab = async (google, p) => {
+        const stale = await p.open();
+        await stale.synced();
+        p.googleUser = null;
+        const tab = await p.open();
+        await tab.signIn(OTHER);
+        await until(() => p.get('expenses').length === 1 && /Synced/.test(tab.pill()), 'the switch');
+        return { stale, tab };
+    };
+
+    await t.sync('a tab left on another account never sends this one\'s entries', async ({ google, phone }) => {
+        google.seed(ME, [entry('mine', 1)]);
+        google.seed(OTHER, [entry('theirs', 3)]);
+        const p = phone().signedInBefore(ME, [entry('mine', 1)]);
+        const { stale, tab } = await switchedInOneTab(google, p);
+        const stop = google.interfere({ on: /:append/, status: 503 });
+        await tab.add('for OTHER', 5);
+        await sleep(50);
+        stop();
+        await stale.pull();
+        assertEq(names(google.rows(ME)), ['mine'], 'sheet of the old account');
+        await tab.pull();
+        await sheetHas(google, OTHER, ['for OTHER', 'theirs']);
+        assertEq(names(tab.expenses()), ['for OTHER', 'theirs']);
+    });
+
+    await t.sync('reloading a tab left on another account does not mix the two', async ({ google, phone }) => {
+        google.seed(ME, [entry('mine', 1)]);
+        google.seed(OTHER, [entry('theirs', 3)]);
+        const p = phone().signedInBefore(ME, [entry('mine', 1)]);
+        const { stale } = await switchedInOneTab(google, p);
+        stale.close();
+        const tab = await p.open(stale.session);
+        await tab.ready();
+        await sleep(50);
+        assertEq(google.files.size, 2, 'number of spreadsheets');
+        assertEq(names(tab.expenses()), ['theirs']);
+    });
+
+    await t.sync('"Delete all" after the session ran out drops unsent entries and says what stays', async ({ google, phone }) => {
+        google.seed(ME, [entry('old', 1)]);
+        const p = phone().signedInBefore(ME, [entry('old', 1)]);
+        p.googleUser = null;
+        const tab = await p.open();
+        await tab.ready();
+        tab.click('#landing-guest-btn');
+        await tab.add('coffee', 5);
+        tab.click('#delete-all');
+        const dlg = await until(() => tab.dialog(/Delete all 2 entries/), 'delete question');
+        const said = dlg.textContent;
+        await tab.answer(/Delete all 2 entries/, 'ok');
+        await tab.signIn(ME);
+        await tab.synced();
+        assertEq(names(tab.expenses()), ['old']);
+        assertEq(names(google.rows(ME)), ['old']);
+        assert(/Google Sheet/.test(said), `the question mentions the sheet; it said: ${said}`);
+    });
+
+    /** Leave `p` with an edit of 'lunch' that clashes with another device's. */
+    const makeConflict = async (google, tab) => {
+        const actions = await tab.module('js/features/expenses/actions.js');
+        google.online = false;
+        actions.update({ ...entry('lunch', 11) });
+        await sleep(50);
+        [...google.files.values()][0].tabs.Expenses[1][4] = 12;
+        google.online = true;
+    };
+
+    await t.sync('a conflict question in one tab does not freeze the others', async ({ google, phone }) => {
+        google.seed(ME, [entry('lunch', 10)]);
+        const p = phone().signedInBefore(ME, [entry('lunch', 10)]);
+        const a = await p.open();
+        await a.synced();
+        const b = await p.open();
+        await b.synced();
+        await makeConflict(google, a);
+        const pulling = a.pull();
+        await until(() => a.dialog(/edited on both/), 'question in tab A');
+        b.click('#signout-btn');
+        await b.answer(/edited on both/, 'ok');
+        await b.answer(/Sign out/, 'cancel');
+        await a.answer(/edited on both/, 'cancel');
+        await pulling;
+        assertEq(google.rows(ME).map(r => Number(r.amount)), [11], 'first answer counts');
+        assertEq(a.expenses().map(e => Number(e.amount)), [11]);
+    });
+
+    await t.sync('another sync does not answer an open conflict question', async ({ google, phone }) => {
+        google.seed(ME, [entry('lunch', 10)]);
+        const p = phone().signedInBefore(ME, [entry('lunch', 10)]);
+        const tab = await p.open();
+        await tab.synced();
+        await makeConflict(google, tab);
+        const first = tab.pull();
+        const dlg = await until(() => tab.dialog(/edited on both/), 'question');
+        const second = tab.pull();
+        await tab.add('coffee', 5);
+        await sleep(50);
+        assert(tab.dialog(/edited on both/) === dlg, 'same question still open');
+        await tab.answer(/edited on both/, 'ok');
+        await Promise.all([first, second]);
+        await sheetHas(google, ME, ['coffee', 'lunch']);
+        assertEq(Number(google.rows(ME).find(r => r.description === 'lunch').amount), 11);
+    });
+
+    await t.sync('a sync still running at sign-out does not bring the entries back', async ({ google, phone }) => {
+        google.seed(ME, [entry('private', 1)]);
+        const p = phone().signedInBefore(ME, [entry('private', 1)]);
+        const tab = await p.open();
+        await tab.synced();
+        const other = await p.open();
+        await other.synced();
+        google.interfere({ on: /GET .*Expenses!A2:I/, before: () => sleep(200) });
+        const pulls = [tab.pull(), other.pull()];
+        await sleep(20);
+        tab.click('#signout-btn');
+        await tab.answer(/Sign out/, 'ok');
+        await Promise.all(pulls);
+        await sleep(20);
+        assertEq(p.get('expenses'), [], 'saved on the device');
+        assertEq(names(tab.expenses()), [], 'on screen');
+        assertEq(names(other.expenses()), [], 'on screen in the other tab');
+        assert(!/Synced|failed/.test(tab.pill()), `status after signing out: ${tab.pill()}`);
+    });
+
     await t.sync('a full phone storage is reported, not swallowed', async ({ phone }) => {
         const p = phone();
         p.put('authMode', 'guest');
@@ -487,6 +660,16 @@ export async function runAppTests({ tAsync, assert, assertEq }) {
         await tab.importCSV('Date,Category,Amount,Description\n2026-01-10,Shopping,5,5" pipe\n2026-01-11,Shopping,6,glue\n');
         await tab.answer(/Import 2 entries/, 'ok');
         assertEq(names(tab.expenses()), ['5" pipe', 'glue']);
+    });
+
+    await t('csv: a quote that is never closed only affects its own row', async ({ phone }) => {
+        const p = phone();
+        p.put('authMode', 'guest');
+        const tab = await p.open();
+        await tab.importCSV('Date,Category,Amount,Description\n2026-01-10,Shopping,5,"team lunch\n' +
+            '2026-01-11,Shopping,6,glue\n2026-01-12,Shopping,7,"tape, blue"\n2026-01-13,Shopping,8,""\n');
+        await tab.answer(/Import 4 entries/, 'ok');
+        assertEq(names(tab.expenses()), ['', '"team lunch', 'glue', 'tape, blue']);
     });
 
     await t('csv: export then import gives back the same entries', async ({ phone }) => {

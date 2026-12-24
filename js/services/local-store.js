@@ -20,13 +20,16 @@ function readJSON(key, fallback) {
     }
 }
 
+/** @returns {boolean} whether it was saved */
 function writeJSON(key, value) {
     try {
         localStorage.setItem(key, JSON.stringify(value));
+        return true;
     } catch (err) {
         $log.error(`write ${key}`, err);
         // Deferred so the caller's own "Saved!" toast can't replace it.
         setTimeout(() => showToast('Not saved: this device’s storage is full or blocked. Export your data now, then free some space.', 'error'));
+        return false;
     }
 }
 

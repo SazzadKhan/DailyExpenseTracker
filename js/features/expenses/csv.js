@@ -183,9 +183,14 @@ export function importFromCSV(file) {
     reader.readAsText(file);
 }
 
+/** A quoted value, from its opening quote up to the comma or line end after it. */
+const QUOTED_VALUE = /"([^"]*(?:""[^"]*)*)"[^\S\n]*(?=,|\n|$)/y;
+
 /**
  * Split CSV text into rows of values. Handles quoted commas, quoted line
- * breaks and "" for a literal quote. Blank lines are skipped.
+ * breaks and "" for a literal quote. Blank lines are skipped. A quote that
+ * doesn't open a properly closed value is plain text, so one bad row can't
+ * swallow the rows after it.
  * @param {string} text
  * @returns {string[][]}
  */
@@ -193,7 +198,6 @@ export function parseCSV(text) {
     const rows = [];
     let row = [];
     let value = '';
-    let inQuotes = false;
     const endRow = () => {
         row.push(value.trim());
         if (row.some(v => v !== '')) rows.push(row);
@@ -203,15 +207,19 @@ export function parseCSV(text) {
 
     for (let i = 0; i < text.length; i++) {
         const char = text[i];
-        if (inQuotes && char === '"') {
-            if (text[i + 1] === '"') { value += '"'; i++; }
-            else inQuotes = false;
-        } else if (char === '"' && value.trim() === '') {
-            inQuotes = true; // only at the start of a value; elsewhere it's text
-        } else if (char === ',' && !inQuotes) {
+        if (char === '"' && value.trim() === '') {
+            QUOTED_VALUE.lastIndex = i;
+            const quoted = QUOTED_VALUE.exec(text);
+            if (quoted) {
+                value = quoted[1].replace(/""/g, '"');
+                i = QUOTED_VALUE.lastIndex - 1;
+            } else {
+                value += char;
+            }
+        } else if (char === ',') {
             row.push(value.trim());
             value = '';
-        } else if (char === '\n' && !inQuotes) {
+        } else if (char === '\n') {
             endRow();
         } else {
             value += char;

@@ -13,22 +13,43 @@ import { loadSyncQueue, saveSyncQueue } from '../../services/local-store.js';
 
 /** @typedef {import('../../core/schema.js').SyncQueueItem} SyncQueueItem */
 
+/**
+ * Changes that didn't fit in this device's storage. They can still be sent as
+ * long as this tab stays open.
+ * @type {SyncQueueItem[]}
+ */
+let unsaved = [];
+
 /** @returns {SyncQueueItem[]} */
-export const getQueue = () => loadSyncQueue();
+export const getQueue = () => [...loadSyncQueue(), ...unsaved];
+
+/** False while some changes would be lost if this tab closed now. */
+export const isQueueSaved = () => unsaved.length === 0;
+
+/** Another tab gave this device to someone else: what's left here isn't theirs. */
+export function dropUnsaved() { unsaved = []; }
 
 /** @param {SyncQueueItem[]} queue */
 export function saveQueue(queue) {
-    saveSyncQueue(queue);
+    if (saveSyncQueue(queue)) {
+        unsaved = [];
+    } else {
+        const stored = new Set(loadSyncQueue().map(i => i.key));
+        unsaved = queue.filter(i => !stored.has(i.key));
+        saveSyncQueue(queue.filter(i => stored.has(i.key))); // never longer than before
+    }
     store.update({ syncQueue: queue }, EVENTS.SYNC_QUEUE_CHANGED);
 }
 
 /**
- * True when this device's data belongs to a Google account, even if we can't
- * reach it right now. A guest who never signed in has nothing to sync.
+ * The Google account this device's data belongs to, even if we can't reach it
+ * right now. Null for a guest who never signed in: they have nothing to sync.
+ * The data and this queue are shared by all tabs, so a tab connected to a
+ * different account (`storage.account`) must leave them alone.
+ * @returns {string|null}
  */
-function hasAccount() {
-    if (storage.isCloud()) return true;
-    try { return !!localStorage.getItem(STORAGE_KEYS.LAST_SIGNED_IN_EMAIL); } catch (_) { return false; }
+export function deviceAccount() {
+    try { return localStorage.getItem(STORAGE_KEYS.LAST_SIGNED_IN_EMAIL) || null; } catch (_) { return null; }
 }
 
 /**
@@ -36,7 +57,7 @@ function hasAccount() {
  * @param {Partial<SyncQueueItem>[]} items
  */
 export function enqueue(items) {
-    if (!hasAccount()) return [];
+    if (!storage.isCloud() && !deviceAccount()) return [];
     const queued = items.map(item => ({
         timestamp: new Date().toISOString(),
         ...item,

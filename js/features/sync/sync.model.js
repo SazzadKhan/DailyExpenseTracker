@@ -79,7 +79,7 @@ export function mergeCategories(theirs, ours) {
  * @param {Expense[]} remoteExpenses
  * @param {import('../../core/schema.js').SyncQueueItem[]} queue
  * @param {Date|null} lastSync
- * @param {(opts: object) => Promise<boolean>} confirmFn
+ * @param {(opts: object, item: object) => boolean|Promise<boolean>} confirmFn
  * @returns {Promise<Expense[]>}
  */
 export async function resolveConflictQueue(remoteExpenses, queue, lastSync, confirmFn) {
@@ -109,7 +109,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                         confirmText: 'Keep Local',
                         cancelText: 'Use Cloud',
                         tone: 'warn'
-                    });
+                    }, item);
                     if (keepLocal) {
                         resolvedList = resolvedList.map(e => String(e.id) === String(item.id) ? item.expense : e);
                     }
@@ -130,7 +130,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                             confirmText: 'Keep Local',
                             cancelText: 'Use Cloud',
                             tone: 'warn'
-                        });
+                        }, item);
                         if (keepLocal) {
                             resolvedList = resolvedList.map(e => String(e.id) === String(item.id) ? item.expense : e);
                         }
@@ -148,7 +148,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                     confirmText: 'Restore',
                     cancelText: 'Keep Deleted',
                     tone: 'warn'
-                });
+                }, item);
                 if (restore) {
                     resolvedList.push(item.expense);
                 }
@@ -164,7 +164,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                         confirmText: 'Keep Cloud',
                         cancelText: 'Keep Delete',
                         tone: 'warn'
-                    });
+                    }, item);
                     if (!keepCloud) {
                         resolvedList = resolvedList.filter(e => String(e.id) !== String(item.id));
                     }

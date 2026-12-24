@@ -1,7 +1,7 @@
 // js/features/expenses/delete-all.js
 // "Delete all" flow for the History page's red trash button.
 // Branches:
-//   - guest mode: single confirm, wipe local.
+//   - not signed in: single confirm, wipe local + unsent entries.
 //   - signed in:  prompt (1 = everything incl. sheet, 2 = device-only,
 //                          anything else = cancel).
 // The store subscriptions (stats, list, charts, budget) re-render
@@ -13,7 +13,7 @@ import { showToast } from '../../core/toast.js';
 import { storage } from '../../services/storage.js';
 import { dialog } from '../../services/dialog.js';
 import { pullFromCloud, syncChange } from '../sync/index.js';
-import { getQueue } from '../sync/queue.js';
+import { getQueue, saveQueue, deviceAccount } from '../sync/queue.js';
 import * as actions from './actions.js';
 
 export async function handleDeleteAll() {
@@ -26,14 +26,19 @@ export async function handleDeleteAll() {
 
     // Guest / not signed in — single, clear confirm.
     if (!storage.isCloud()) {
+        const account = deviceAccount();
         const ok = await dialog.confirm({
             title: `Delete all ${expenses.length} entries?`,
-            message: 'This cannot be undone.',
+            message: account
+                ? `Entries that haven't reached the Google Sheet of ${account} yet are deleted for good. ` +
+                  'Entries already in the sheet stay there and come back when you sign in again.'
+                : 'This cannot be undone.',
             confirmText: 'Delete all',
             tone: 'danger'
         });
         if (!ok) return;
         actions.setAll([]);
+        saveQueue(getQueue().filter(i => i.action !== 'add' && i.action !== 'update'));
         showToast('Local data cleared', 'success');
         return;
     }

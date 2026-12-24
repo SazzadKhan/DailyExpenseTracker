@@ -10,9 +10,9 @@ import { showToast } from '../../core/toast.js';
 import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, STORAGE_KEYS } from '../../core/constants.js';
 import { storage } from '../../services/storage.js';
 import { dialog } from '../../services/dialog.js';
-import { pullFromCloud, pushAllToCloud, updateSyncStatus, getLastSyncTime } from '../sync/index.js';
+import { pullFromCloud, pushAllToCloud, updateSyncStatus, getLastSyncTime, withSyncLock } from '../sync/index.js';
 import { saveExpenses, saveSettings as persistSettings, saveCategories as persistCategories } from '../../services/local-store.js';
-import { getQueue, saveQueue, enqueue } from '../sync/queue.js';
+import { getQueue, saveQueue, enqueue, isQueueSaved, dropUnsaved, deviceAccount } from '../sync/queue.js';
 import { log } from '../../core/log.js';
 
 const $log = log('auth');
@@ -69,11 +69,11 @@ export function wipeLocalData({ keepSettings = false } = {}) {
         persistCategories(freshCategories);
         if (!keepSettings) persistSettings(freshSettings);
 
-        // Drop every cached spreadsheet ID — they belong to specific accounts.
+        // Drop every cached spreadsheet ID and note — they belong to specific accounts.
         const toRemove = [];
         for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
-            if (k && k.startsWith(STORAGE_KEYS.SHEET_ID_PREFIX)) toRemove.push(k);
+            if (k && (k.startsWith(STORAGE_KEYS.SHEET_ID_PREFIX) || k.startsWith(STORAGE_KEYS.SHEET_IS_NEW_PREFIX))) toRemove.push(k);
         }
         toRemove.forEach(k => localStorage.removeItem(k));
     } catch (_) {}
@@ -99,9 +99,7 @@ async function activateCloudBackend({ initial = false } = {}) {
 
         const profile = auth.getProfile();
         const newEmail = profile ? profile.email : null;
-        const lastEmail = (() => {
-            try { return localStorage.getItem(LAST_EMAIL_KEY); } catch (_) { return null; }
-        })();
+        const lastEmail = deviceAccount();
         const switchedAccount = !!(newEmail && lastEmail && newEmail !== lastEmail);
 
         if (switchedAccount) {
@@ -121,9 +119,16 @@ async function activateCloudBackend({ initial = false } = {}) {
                 return;
             }
             wipeLocalData({ keepSettings: false });
+            // The emptied device is the new account's from here on; tabs still
+            // connected to the old one see this and stop syncing.
+            try { localStorage.setItem(LAST_EMAIL_KEY, newEmail); } catch (_) {}
         }
 
-        const { created } = await storage.useSheets();
+        // Under the lock, so a sync in this tab can't end up in another sheet halfway.
+        const { created } = await withSyncLock(() => {
+            storage.useLocal();
+            return storage.useSheets();
+        });
 
         // Entries that belong to no account yet (guest mode) need the user's
         // say before they go into the sheet. Entries of this same account don't.
@@ -147,6 +152,7 @@ async function activateCloudBackend({ initial = false } = {}) {
                 { action: 'categories', merge: true }
             ]);
         }
+        if (isQueueSaved()) sheetsApi.markSheetFilled();
 
         // Only now does the local data belong to this account.
         setAuthMode('google');
@@ -457,6 +463,15 @@ async function initAuthAndStorage() {
 }
 
 export function mount() {
+    // Another tab signed out or switched account: this tab's session is over too.
+    window.addEventListener('storage', (e) => {
+        if (e.key !== LAST_EMAIL_KEY) return;
+        dropUnsaved();
+        if (!storage.isCloud() || storage.account === deviceAccount()) return;
+        storage.useLocal();
+        auth.dropSession();
+    });
+
     // Re-render profile page when the expense list changes (e.g. after a
     // pull/push or local edit).
     store.subscribe(EVENTS.EXPENSES_CHANGED, renderAuthUi);

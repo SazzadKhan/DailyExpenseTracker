@@ -5,7 +5,7 @@ import { normalizeDateString } from '../../core/format.js';
 import { DEFAULT_CATEGORIES, STORAGE_KEYS } from '../../core/constants.js';
 import { storage } from '../../services/storage.js';
 import { log } from '../../core/log.js';
-import { getQueue, enqueue, dequeue } from './queue.js';
+import { getQueue, saveQueue, enqueue, dequeue, deviceAccount } from './queue.js';
 import { saveExpenses, saveSettings as persistSettings, saveCategories as persistCategories } from '../../services/local-store.js';
 import { dialog } from '../../services/dialog.js';
 import { showToast } from '../../core/toast.js';
@@ -42,14 +42,18 @@ function setLastSyncTime(date) {
 /**
  * One conversation with the sheet at a time, across all tabs of this browser.
  * Otherwise a pull and a save can both write the same new row.
+ * Never wait for the user in here: that would freeze every other tab.
  */
 let lastInLine = Promise.resolve();
-function withSyncLock(fn) {
+export function withSyncLock(fn) {
     if (navigator.locks) return navigator.locks.request('expense-sync', fn);
     const run = lastInLine.then(fn);
     lastInLine = run.catch(() => {});
     return run;
 }
+
+/** Is this tab connected to the account that this device's data belongs to? */
+const inStep = () => storage.isCloud() && storage.account === deviceAccount();
 
 export function getLastSyncTime() { return lastSyncTime; }
 
@@ -100,8 +104,10 @@ export async function syncChange(changes, send) {
     const mine = queued[0].key;
 
     const sent = send && await withSyncLock(async () => {
-        // Older changes go first, and a pull may already have delivered this one.
-        if (getQueue()[0]?.key !== mine) return false;
+        // Older changes go first, and a pull may already have delivered this one,
+        // even if it couldn't tell (`tried`): then only another pull can check.
+        const next = getQueue()[0];
+        if (!inStep() || next?.key !== mine || next.tried) return false;
         try {
             await send();
             dequeue(queued);
@@ -111,17 +117,54 @@ export async function syncChange(changes, send) {
             return false;
         }
     });
-    if (!sent) await withSyncLock(() => getQueue().some(i => i.key === mine) && pull());
+    if (!sent) await pull({ needed: () => getQueue().some(i => i.key === mine) });
 }
 
 /** Pull from the cloud, merging in every change that hasn't been sent yet. */
 export function pullFromCloud() {
-    return withSyncLock(() => pull({ announce: true }));
+    return pull({ announce: true });
 }
 
-/** Only call while holding the sync lock. */
-async function pull({ announce = false } = {}) {
-    if (!storage.isCloud()) return;
+/** Pulls in this tab take turns, so one can't replace another's open question. */
+let lastPull = Promise.resolve();
+function pull(opts) {
+    lastPull = lastPull.then(() => pullAndAsk(opts)).catch(err => $log.error('pull failed', err));
+    return lastPull;
+}
+
+const NEEDS_ANSWER = Symbol('needs answer');
+
+/**
+ * Pull; if that turns up conflicts, let go of the sheet, ask the user, and pull
+ * again with the answers. A question whose facts changed meanwhile is asked anew.
+ */
+async function pullAndAsk(opts) {
+    /** @type {Map<string, boolean>} */
+    const answers = new Map();
+    const question = (q, item) => `${item.key} ${q.message}`;
+    const answer = (q, item) => {
+        if (!answers.has(question(q, item))) throw NEEDS_ANSWER;
+        return answers.get(question(q, item));
+    };
+    const ask = async (q, item) => {
+        if (!answers.has(question(q, item))) answers.set(question(q, item), await dialog.confirm(q));
+        return answers.get(question(q, item));
+    };
+    for (;;) {
+        const conflict = await withSyncLock(() => pullOnce(opts, answer));
+        if (!conflict) return;
+        await resolveConflictQueue(conflict.remote, conflict.queue, lastSyncTime, ask);
+    }
+}
+
+/**
+ * Only call while holding the sync lock.
+ * @returns {Promise<{remote:any[], queue:any[]}|void>} the conflicts to ask about, if any
+ */
+async function pullOnce({ announce = false, needed = () => true }, answer) {
+    if (!inStep() || !needed()) return;
+    const account = storage.account;
+    const stillOurs = () => inStep() && storage.account === account;
     updateSyncStatus('syncing');
 
     try {
@@ -134,14 +177,22 @@ async function pull({ announce = false } = {}) {
             });
 
             const queue = getQueue();
-            const merged = queue.length
-                ? await resolveConflictQueue(remote, queue, lastSyncTime, (opts) => dialog.confirm(opts))
-                : remote;
+            let merged = remote;
+            try {
+                if (queue.length) merged = await resolveConflictQueue(remote, queue, lastSyncTime, answer);
+            } catch (err) {
+                if (err === NEEDS_ANSWER && stillOurs()) return { remote, queue };
+                if (err !== NEEDS_ANSWER) throw err;
+            }
 
-            // Reading and asking takes time. Whatever the user did meanwhile is
-            // newer than `merged`, so put it on top; it gets sent on its own.
+            // Signed out or switched account while we were reading.
+            if (!stillOurs()) return;
+
+            // Reading takes time. Whatever the user did meanwhile is newer than
+            // `merged`, so put it on top; it gets sent on its own.
             const unsent = getQueue();
-            const expenses = replayChanges(merged, unsent.slice(queue.length));
+            const handled = new Set(queue.map(i => i.key));
+            const expenses = replayChanges(merged, unsent.filter(i => !handled.has(i.key)));
 
             const local = store.getState();
             const settings = isFilled(data.settings) && !unsent.some(i => i.action === 'settings')
@@ -155,9 +206,11 @@ async function pull({ announce = false } = {}) {
             store.update({ expenses, settings, categories },
                 EVENTS.EXPENSES_CHANGED, EVENTS.SETTINGS_CHANGED, EVENTS.CATEGORIES_CHANGED);
 
+            if (queue.length) saveQueue(unsent.map(i => (handled.has(i.key) ? { ...i, tried: true } : i)));
             if (settings === local.settings) await storage.saveSettings(settings);
             if (categories !== data.categories) await storage.saveCategories(categories);
             await writeChanges(remote, merged);
+            if (!stillOurs()) return;
             dequeue(queue); // Only safe once the sheet has all of it.
             if (queue.length && announce) showToast('Offline sync resolved successfully!');
         }
@@ -166,7 +219,7 @@ async function pull({ announce = false } = {}) {
         updateSyncStatus('synced');
     } catch (err) {
         $log.error('pull failed', err);
-        updateSyncStatus('error');
+        if (stillOurs()) updateSyncStatus('error');
     }
 }
 
@@ -206,7 +259,7 @@ async function writeChanges(remote, merged) {
 /** Overwrite the sheet with this device's data (Profile → "Push to sheet"). */
 export function pushAllToCloud() {
     return withSyncLock(async () => {
-        if (!storage.isCloud()) return;
+        if (!inStep()) return;
         updateSyncStatus('syncing');
         try {
             const queue = getQueue();
