@@ -21,6 +21,7 @@ anything unreadable lands in `unmatched` instead of becoming an entry.
 | Bengali digits → ASCII | `৫০ rickshaw` | `50 rickshaw` |
 | Curated typo fixes (whole words) | `50 riksha 100 got payement` | `50 rickshaw 100 got payment` |
 | Spoken number words → digits (English, Banglish, Bengali script; compositional) | `রিকশা ভাড়া পঞ্চাশ টাকা` · `dui hajar taka` · `lunch two hundred fifty` | `… 50 টাকা` · `2000 taka` · `lunch 250` |
+| Half / quarter words, all Bengali numbers to 99, digits + multiplier | `সাড়ে তিনশ` · `দেড়শ` · `আড়াই হাজার` · `৫০ হাজার` · `৩শ` | `350` · `150` · `2500` · `50000` · `300` |
 | …but a lone small unit stays a word | `one coffee` | unchanged (never amount 1) |
 | k-shorthand | `salary 50k` / `coffee 3.5k` | `salary 50000` / `coffee 3500` |
 

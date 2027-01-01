@@ -692,4 +692,93 @@ export async function runAppTests({ tAsync, assert, assertEq }) {
             ({ date, category, subcategory, amount, currency, description });
         assertEq(tab.expenses().map(shape), original.map(shape));
     });
+
+    // ===== Voice: speech fills the box, the user saves it ====================
+
+    /** The app with a pretend mic and recogniser; `say` is what it "hears". */
+    const voiceTab = async (phone, { downloaded = true, mic } = {}) => {
+        const p = phone();
+        p.put('authMode', 'guest');
+        const tab = await p.open();
+        const { win } = tab;
+        const sent = [];
+        let id = 0, tracksOn = 0;
+        win.AudioContext = class {
+            audioWorklet = { addModule: async () => {} };
+            resume() {} close() {}
+            createMediaStreamSource() { return { connect() {} }; }
+        };
+        win.AudioWorkletNode = class { port = {}; };
+        Object.defineProperty(win.navigator, 'mediaDevices', { value: { getUserMedia: mic || (async () => {
+            tracksOn++;
+            return { getTracks: () => [{ stop() { tracksOn--; } }] };
+        }) } });
+        Object.defineProperty(win, 'caches', { value: { open: async () => ({ match: async () => downloaded || undefined }) } });
+        let answer;
+        win.Worker = class {
+            constructor() { answer = (data) => this.onmessage({ data }); }
+            postMessage(m) {
+                sent.push(m.type);
+                if (m.type === 'start') id = m.id;
+                if (m.type === 'load') setTimeout(() => answer({ type: 'ready' }), 0);
+            }
+            terminate() {}
+        };
+        const box = tab.doc.querySelector('#capture-input');
+        const micBtn = tab.doc.querySelector('#capture-mic');
+        return {
+            tab, box, micBtn, sent, micOn: () => tracksOn > 0,
+            status: () => tab.doc.querySelector('#capture-voice-status').textContent,
+            listen: async () => { micBtn.click(); await until(() => micBtn.classList.contains('is-listening'), 'mic to listen'); },
+            hear: (type, text) => answer({ type, id, text }),
+            worker: (m) => answer(m)
+        };
+    };
+
+    await t('voice: speech is written in the box and saved only by Log it', async ({ phone }) => {
+        const v = await voiceTab(phone);
+        v.box.value = 'চা ২০';
+        await v.listen();
+        v.hear('text', 'বাজার সাড়ে');
+        assertEq(v.box.value, 'চা ২০\nবাজার সাড়ে');
+        v.box.dispatchEvent(new v.tab.win.KeyboardEvent('keydown', { key: 'Enter' }));
+        assertEq(v.tab.expenses().length, 0, 'saved while still speaking');
+        v.micBtn.click();
+        assert(!v.micOn(), 'the mic should be off after tapping stop');
+        v.hear('stopped', 'বাজার সাড়ে তিনশ টাকা। উবার দেড়শ টাকা।');
+        assertEq(v.tab.expenses().length, 0, 'saved without the user');
+        v.tab.click('#capture-submit');
+        assertEq(v.tab.expenses().map(e => e.amount).sort((a, b) => a - b), [20, 150, 350]);
+        assertEq(v.status(), '', 'message after saving');
+    });
+
+    await t('voice: the download is asked for first, and No leaves everything off', async ({ phone }) => {
+        const v = await voiceTab(phone, { downloaded: false });
+        v.micBtn.click();
+        await v.tab.answer(/38 MB/, 'cancel');
+        await until(() => !v.micBtn.disabled, 'mic button to come back');
+        assertEq(v.sent, []);
+        v.micBtn.click();
+        await v.tab.answer(/38 MB/, 'ok');
+        await until(() => /Voice is ready/.test(v.status()), 'download to finish');
+        assertEq(v.sent, ['load']);
+        assert(!v.micOn(), 'the mic should stay off until tapped again');
+        await v.listen();
+    });
+
+    await t('voice: a blocked mic says so and the box still works', async ({ phone }) => {
+        const v = await voiceTab(phone, { mic: async () => { throw new DOMException('no', 'NotAllowedError'); } });
+        v.micBtn.click();
+        await until(() => /blocked/.test(v.status()), 'the blocked message');
+        assertEq([v.box.readOnly, v.micBtn.disabled], [false, false]);
+    });
+
+    await t('voice: a crash while speaking turns the mic off and keeps the text', async ({ phone }) => {
+        const v = await voiceTab(phone);
+        await v.listen();
+        v.hear('text', 'চা ২০ টাকা');
+        v.worker({ type: 'error', text: 'boom' });
+        assertEq([v.box.value, v.box.readOnly, v.micOn()], ['চা ২০ টাকা', false, false]);
+        await v.listen();
+    });
 }

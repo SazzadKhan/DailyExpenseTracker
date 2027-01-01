@@ -188,8 +188,10 @@
                     <label class="capture-label" for="capture-input">📝 What did you spend today?</label>
                     <textarea id="capture-input" class="capture-input" rows="2"
                         placeholder="breakfast 120, rickshaw 50, gas bill 800 … got paid 20k"></textarea>
+                    <p id="capture-voice-status" class="capture-voice-status" role="status" hidden></p>
                     <div class="capture-actions">
                         <span class="capture-hint">One line, comma-separated. I’ll log them and flag anything to check. <a href="#" id="capture-guide-link" class="capture-guide-link">See what I understand →</a></span>
+                        <button type="button" id="capture-mic" class="capture-mic" aria-label="Speak your expenses" aria-pressed="false" title="Speak your expenses" hidden>🎤</button>
                         <button type="button" id="capture-submit" class="capture-submit">Log it</button>
                     </div>
                     <div id="capture-receipt" class="capture-receipt" hidden></div>

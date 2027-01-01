@@ -46,6 +46,7 @@
         } from '../js/features/assistant/learned.js';
         import { DEFAULT_CATEGORIES } from '../js/core/constants.js';
         import { runAppTests } from './app-tests.js';
+        import { SPOKEN_AMOUNTS } from './spoken-amounts.js';
 
         const results = [];
         function t(name, fn) {
@@ -541,6 +542,13 @@
                 assertEq(entries.length, 1);
                 assertEq(entries[0].amount, 50000);
             });
+            for (const [input, want] of SPOKEN_AMOUNTS) {
+                t(`parser, spoken amount: ${input}`, () => {
+                    const { entries, unmatched } = parse(input, pctx);
+                    assertEq(entries.map(e => e.amount), [].concat(want));
+                    assertEq(unmatched, []);
+                });
+            }
             t('parser: unknown word falls back to Other with review flag', () => {
                 const { entries } = parse('zzqx 75', pctx);
                 assertEq(entries.length, 1);
