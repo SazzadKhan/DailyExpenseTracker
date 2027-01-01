@@ -77,8 +77,10 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 const UNIT_WORDS = new Set([
     'kg', 'kgs', 'kilo', 'gram', 'gm', 'litre', 'liter', 'ltr', 'pc', 'pcs',
     'piece', 'dozen', 'hali', 'packet', 'people', 'person', 'jon', 'gula',
-    'gulo', 'day', 'din', 'hour', 'month', 'km', 'min', 'minute', 'time', 'item'
-]);
+    'gulo', 'day', 'din', 'hour', 'month', 'km', 'min', 'minute', 'time', 'item',
+    'কেজি', 'গ্রাম', 'লিটার', 'পিস', 'ডজন', 'হালি', 'প্যাকেট', 'জন', 'দিন', 'মাস',
+    'ঘণ্টা', 'ঘন্টা', 'মিনিট', 'তারিখ', 'তারিখে'
+].map(w => w.normalize('NFC')));
 
 // Leading verbs that precede an amount without being part of the item
 // ("spent 500 uber 300 coffee" — 500 belongs to uber). Folded form.
@@ -560,6 +562,8 @@ export function normalize(text) {
     let t = String(text).normalize('NFC');
     t = t.replace(/[০-৯]/g, ch => BN_DIGITS[ch] || ch);
     t = t.replace(/[A-Za-z]+/g, w => TYPOS[w.toLowerCase()] || w);
+    // "৩শ" / "৫০হাজার" → number and multiplier as two words
+    t = t.replace(/(\d)(শত|শো|শ|হাজার|লাখ|লক্ষ)(?=[\s.,;:!?।]|$)/g, '$1 $2');
     t = wordsToNumber(t);
     t = t.replace(/\b(\d+(?:\.\d+)?)\s*k\b/gi, (_, n) => String(Math.round(parseFloat(n) * 1000)));
     return t;
@@ -568,75 +572,142 @@ export function normalize(text) {
 // Spoken amounts, three vocabularies: English, Latin Banglish, Bengali script.
 // bn-BD dictation writes "পঞ্চাশ টাকা", not "৫০". Additive values; Latin "at" (8)
 // is deliberately absent — it's an English word ("at 3" is a time).
-const NUM_UNITS = {
+const EN_UNITS = {
     one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
     nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14,
     fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19,
     twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70,
-    eighty: 80, ninety: 90,
-    ek: 1, dui: 2, tin: 3, char: 4, pach: 5, panch: 5, choy: 6, chhoy: 6,
-    sat: 7, noy: 9, dosh: 10, bish: 20, kuri: 20, trish: 30, chollish: 40,
-    ponchash: 50, shat: 60, shait: 60, shottor: 70, ashi: 80, nobboi: 90,
-    'এক': 1, 'দুই': 2, 'তিন': 3, 'চার': 4, 'পাঁচ': 5, 'ছয়': 6, 'সাত': 7,
-    'আট': 8, 'নয়': 9, 'দশ': 10, 'বিশ': 20, 'কুড়ি': 20, 'ত্রিশ': 30,
-    'চল্লিশ': 40, 'পঞ্চাশ': 50, 'ষাট': 60, 'সত্তর': 70, 'আশি': 80, 'নব্বই': 90,
-    // hundred-compounds written as one token
-    eksho: 100, duisho: 200, tinsho: 300, charsho: 400, pachsho: 500,
-    panchsho: 500, choysho: 600, chhoysho: 600, satsho: 700, atsho: 800, noysho: 900,
-    'একশ': 100, 'একশো': 100, 'দুইশ': 200, 'দুইশো': 200, 'তিনশ': 300, 'তিনশো': 300,
-    'চারশ': 400, 'চারশো': 400, 'পাঁচশ': 500, 'পাঁচশো': 500, 'ছয়শ': 600, 'ছয়শো': 600,
-    'সাতশ': 700, 'সাতশো': 700, 'আটশ': 800, 'আটশো': 800, 'নয়শ': 900, 'নয়শো': 900
+    eighty: 80, ninety: 90
 };
+const LATIN_UNITS = {
+    ek: 1, dui: 2, tin: 3, char: 4, pach: 5, panch: 5, choy: 6, chhoy: 6,
+    sat: 7, noy: 9, dosh: 10, egaro: 11, baro: 12, tero: 13, choddo: 14,
+    ponero: 15, sholo: 16, sotero: 17, shotero: 17, atharo: 18, unish: 19,
+    bish: 20, kuri: 20, pochish: 25, trish: 30, chollish: 40,
+    ponchash: 50, shat: 60, shait: 60, shottor: 70, ashi: 80, nobboi: 90,
+    // hundred-compounds written as one token
+    eksho: 100, dersho: 150, duisho: 200, dusho: 200, araisho: 250, tinsho: 300,
+    charsho: 400, pachsho: 500, panchsho: 500, choysho: 600, chhoysho: 600,
+    satsho: 700, atsho: 800, noysho: 900, egarosho: 1100, barosho: 1200,
+    terosho: 1300, choddosho: 1400, ponerosho: 1500, sholosho: 1600
+};
+// Bengali has its own word for every number up to 99. Index = value; spelling
+// variants after "/". Written without chandrabindu and with উ for ঊ (numKey).
+const BN_WORDS = ('- এক দুই তিন চার পাচ ছয় সাত আট নয় দশ এগারো/এগার বারো তেরো/তের ' +
+    'চৌদ্দ/চোদ্দ পনেরো/পনের/পনরো ষোলো/ষোল সতেরো/সতের আঠারো/আঠার উনিশ বিশ/কুড়ি ' +
+    'একুশ বাইশ তেইশ চব্বিশ পচিশ ছাব্বিশ সাতাশ আটাশ/আঠাশ উনত্রিশ ত্রিশ/তিরিশ ' +
+    'একত্রিশ বত্রিশ তেত্রিশ চৌত্রিশ পয়ত্রিশ ছত্রিশ সাইত্রিশ আটত্রিশ উনচল্লিশ চল্লিশ ' +
+    'একচল্লিশ বিয়াল্লিশ তেতাল্লিশ চুয়াল্লিশ পয়তাল্লিশ ছেচল্লিশ সাতচল্লিশ আটচল্লিশ উনপঞ্চাশ পঞ্চাশ ' +
+    'একান্ন বায়ান্ন/বাহান্ন তিপ্পান্ন চুয়ান্ন পঞ্চান্ন ছাপ্পান্ন সাতান্ন আটান্ন উনষাট ষাট ' +
+    'একষট্টি বাষট্টি তেষট্টি চৌষট্টি পয়ষট্টি ছেষট্টি সাতষট্টি আটষট্টি উনসত্তর সত্তর ' +
+    'একাত্তর বাহাত্তর তিয়াত্তর চুয়াত্তর পচাত্তর ছিয়াত্তর সাতাত্তর আটাত্তর উনআশি/উনাশি আশি ' +
+    'একাশি বিরাশি তিরাশি চুরাশি পচাশি ছিয়াশি সাতাশি আটাশি উননব্বই নব্বই ' +
+    'একানব্বই বিরানব্বই তিরানব্বই চুরানব্বই পচানব্বই ছিয়ানব্বই সাতানব্বই আটানব্বই নিরানব্বই').split(' ');
 const NUM_MULTS = {
     hundred: 100, sho: 100, shoto: 100, 'শ': 100, 'শো': 100, 'শত': 100,
     thousand: 1000, hajar: 1000, hazar: 1000, 'হাজার': 1000,
     lakh: 100000, lac: 100000, 'লাখ': 100000, 'লক্ষ': 100000
 };
-const NUM_U = new Map(Object.entries(NUM_UNITS).map(([k, v]) => [k.normalize('NFC'), v]));
-const NUM_M = new Map(Object.entries(NUM_MULTS).map(([k, v]) => [k.normalize('NFC'), v]));
+// "সাড়ে তিনশ" = 350, "সোয়া তিনশ" = 325, "পৌনে দুইশ" = 175: shifts the number after it.
+// Latin "share" is also an English word, so it needs a Banglish number next.
+const NUM_SHIFTS = { 'সাড়ে': 0.5, 'সোয়া': 0.25, 'পৌনে': -0.25, sare: 0.5, share: 0.5, shaare: 0.5, poune: -0.25 };
+// Numbers in their own right, but only before a multiplier ("দেড় হাজার"):
+// "আড়াই কেজি" is a weight.
+const NUM_HALVES = { 'দেড়': 1.5, 'আড়াই': 2.5, 'সোয়া': 1.25, der: 1.5, arai: 2.5 };
+
+/** Spelling-proof lookup key: speech engines drop or misplace the ঁ. */
+const numKey = (w) => w.normalize('NFC').toLowerCase().replace(/ঁ/g, '').replace(/ঊ/g, 'উ');
+const numMap = (...objs) => new Map(objs.flatMap(o => Object.entries(o)).map(([k, v]) => [numKey(k), v]));
+const NUM_U = numMap(EN_UNITS, LATIN_UNITS);
+const NUM_M = numMap(NUM_MULTS);
+const NUM_SHIFT = numMap(NUM_SHIFTS);
+const NUM_HALF = numMap(NUM_HALVES);
+BN_WORDS.forEach((forms, n) => {
+    if (!n) return;
+    for (const w of forms.split('/')) {
+        NUM_U.set(numKey(w), n);
+        if (n < 20) for (const sho of ['শ', 'শো', 'শত']) NUM_U.set(numKey(w + sho), n * 100);
+    }
+});
+// Spellings that only count as numbers inside a hundred ("বার" alone is "times").
+for (const [w, n] of [['দু', 2], ['ছ', 6], ['ন', 9], ['বার', 12], ['দেড়', 1.5], ['আড়াই', 2.5], ['সোয়া', 1.25]]) {
+    for (const sho of ['শ', 'শো', 'শত']) NUM_U.set(numKey(w + sho), n * 100);
+}
+const CURRENCY_NEXT = /^(?:টাকা|taka|tk|bdt)/i;
 
 /**
  * Replace maximal runs of spoken-number words with digits. A lone small unit
  * stays a word ("one coffee" is not amount 1) — a run converts only when it
- * has 2+ words or reaches 10 ("fifty", "পাঁচশো", "dui hajar").
+ * has 2+ words or reaches 10 ("fifty", "পাঁচশো", "dui hajar"). Digits join a
+ * run only next to a multiplier or a shift ("50 হাজার", "সাড়ে ৩০০").
  */
 function wordsToNumber(text) {
     const parts = text.split(/(\s+)/);
     const out = [];
-    let runOrig = '', cur = 0, total = 0, count = 0, tail = '', pendingSep = '';
+    let runOrig = '', cur = 0, total = 0, count = 0, tail = '', pendingSep = '', shift = 0, shifted = false, lastBig = 0;
 
+    const read = (part) => {
+        const m = /^(.*?)([.,;:!?।]*)$/.exec(part || '');
+        return { core: numKey(m[1]), tail: m[2] };
+    };
+    const digits = (core) => /^\d+(?:,\d+)*(?:\.\d+)?$/.test(core) ? Number(core.replace(/,/g, '')) : null;
     const flush = () => {
         if (count) {
-            const value = total + cur;
-            out.push((count > 1 || value >= 10) ? String(value) + tail : runOrig);
+            const value = Math.round((total + cur) * 100) / 100;
+            out.push(((count > 1 && !shifted) || value >= 10) ? String(value) + tail : runOrig);
         }
-        runOrig = ''; cur = 0; total = 0; count = 0; tail = '';
+        runOrig = ''; cur = 0; total = 0; count = 0; tail = ''; shift = 0; shifted = false; lastBig = 0;
+    };
+    const breakRun = () => {
+        flush();
+        if (pendingSep) { out.push(pendingSep); pendingSep = ''; }
     };
 
-    for (const part of parts) {
-        if (!part) continue;
+    parts.forEach((part, i) => {
+        if (!part) return;
         if (/^\s+$/.test(part)) {
             if (count) pendingSep += part;
             else out.push(part);
-            continue;
+            return;
         }
-        const m = /^(.*?)([.,;:!?]*)$/.exec(part);
-        const core = m[1].normalize('NFC').toLowerCase();
-        const u = NUM_U.get(core), mult = NUM_M.get(core);
-        if (u != null || mult != null) {
+        const { core, tail: end } = read(part);
+        const next = end ? '' : read(parts[i + 2]).core;
+        const nextMult = NUM_M.get(next);
+        let u = NUM_U.get(core);
+        const mult = NUM_M.get(core);
+        if (u == null && nextMult != null) u = NUM_HALF.get(core);
+
+        const isShift = u == null && NUM_SHIFT.has(core) &&
+            ((digits(next) != null && !/[a-z]/.test(core)) || (NUM_U.has(next) && !(next in EN_UNITS)));
+
+        const n = digits(core);
+        if (n != null) {
+            if (shift) u = n;
+            else if (nextMult != null) {
+                // "১ লাখ ৫০ হাজার" continues; "চা পঞ্চাশ 5 হাজার" starts over
+                if (count && !(lastBig > nextMult)) breakRun();
+                u = n;
+            } else if (lastBig && !cur && n < lastBig && (end || !next || CURRENCY_NEXT.test(next))) u = n;
+        }
+
+        if (u != null || mult != null || isShift) {
             runOrig += pendingSep + part;
             pendingSep = '';
-            if (u != null) cur += u;
-            else if (mult >= 1000) { total += (cur || 1) * mult; cur = 0; }
+            if (isShift) { shift = /** @type {number} */ (NUM_SHIFT.get(core)); shifted = true; }
+            else if (u != null) {
+                // the shift is a part of a hundred in "সাড়ে তিনশ", of a whole in "সাড়ে তিন হাজার"
+                cur += u + shift * (u >= 100 && u % 100 === 0 ? 100 : 1);
+                shift = 0;
+            }
+            else if (mult >= 1000) { total += (cur || 1) * mult; cur = 0; lastBig = mult; }
             else cur = (cur || 1) * mult;
             count++;
-            if (m[2]) { tail = m[2]; flush(); }
-            continue;
+            if (end) { tail = end; flush(); }
+            return;
         }
-        flush();
-        if (pendingSep) { out.push(pendingSep); pendingSep = ''; }
+        breakRun();
         out.push(part);
-    }
+    });
     flush();
     if (pendingSep) out.push(pendingSep);
     return out.join('');
@@ -652,17 +723,22 @@ function wordsToNumber(text) {
  */
 export function segment(text) {
     const collapsed = text.replace(/(\d),(?=\d)/g, '$1');
-    const rough = collapsed.split(/[\n;]+/).flatMap(p => p.split(','));
+    const rough = collapsed.split(/[\n;।]+/).flatMap(p => p.split(','));
 
     const out = [];
     for (const part of rough) {
         for (const piece of splitOnAnd(part)) {
             const trimmed = piece.trim();
-            if (trimmed) out.push(trimmed);
+            if (!trimmed) continue;
+            // Dictation puts a comma after the item: "Lunch, 350 taka".
+            const prev = out[out.length - 1];
+            if (prev && !/\d/.test(prev) && BARE_AMOUNT.test(trimmed)) out[out.length - 1] = `${prev} ${trimmed}`;
+            else out.push(trimmed);
         }
     }
     return out;
 }
+const BARE_AMOUNT = /^[৳$£€₹¥]?\s*\d+(?:\.\d+)?\s*(?:টাকা|taka|tk|bdt)?[.!?\s]*$/i;
 
 function splitOnAnd(part) {
     const chunks = part.split(/\b(?:and|nd|ebong|ar)\b|এবং|আর/i);
@@ -821,7 +897,7 @@ export function extractAmount(seg) {
     const currency = detectCurrency(seg);
     const matches = [...seg.matchAll(/\d+(?:\.\d+)?/g)].filter(m => {
         if (/\bat\s*$/i.test(seg.slice(0, m.index))) return false; // "at 3" — a time
-        const after = seg.slice(m.index + m[0].length).match(/^\s*(\p{L}+)/u);
+        const after = seg.slice(m.index + m[0].length).match(/^\s*([\p{L}\p{M}]+)/u);
         return !(after && UNIT_WORDS.has(fold(after[1])));
     });
     if (!matches.length) return { amount: null, cleaned: seg, currency, negative: false };
