@@ -729,7 +729,7 @@ export function segment(text) {
     for (const part of rough) {
         for (const piece of splitOnAnd(part)) {
             const trimmed = piece.trim();
-            if (!trimmed) continue;
+            if (/^[\s.!?।]*$/.test(trimmed)) continue; // stray punctuation is not an unread item
             // Dictation puts a comma after the item: "Lunch, 350 taka".
             const prev = out[out.length - 1];
             if (prev && !/\d/.test(prev) && BARE_AMOUNT.test(trimmed)) out[out.length - 1] = `${prev} ${trimmed}`;

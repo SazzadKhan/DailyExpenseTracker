@@ -63,6 +63,43 @@
     transition: var(--transition);
 }
 .capture-submit:hover { background: var(--primary-dark); }
+.capture-submit:disabled { opacity: 0.5; cursor: default; }
+.capture-hint { flex: 1; }
+
+/* ---- voice ---- */
+
+.capture-mic {
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    font-size: 20px;
+    line-height: 1;
+    background: var(--bg-input);
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    cursor: pointer;
+    transition: var(--transition);
+}
+.capture-mic[hidden] { display: none; }
+.capture-mic:hover { border-color: var(--primary); }
+.capture-mic:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.capture-mic:disabled { opacity: 0.5; cursor: default; }
+.capture-mic.is-listening {
+    background: var(--danger);
+    border-color: var(--danger);
+    animation: capture-listening 1.4s ease-in-out infinite;
+}
+@keyframes capture-listening {
+    50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--danger) 25%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .capture-mic.is-listening { animation: none; }
+}
+.capture-voice-status {
+    margin: 10px 0 0;
+    color: var(--text-secondary);
+    font-size: 0.9em;
+}
 
 /* ---- receipt ---- */
 

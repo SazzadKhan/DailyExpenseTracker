@@ -21,6 +21,7 @@ import { commitEntries } from '../assistant/commit-entries.js';
 import { parse } from '../assistant/parser.js';
 import { logInteraction, markOutcome, exportLog } from '../assistant/audit-log.js';
 import { getLearnedLookup, recordOutcome, nextSuggestion, acceptSuggestion, dismissSuggestion } from '../assistant/learned.js';
+import { mountVoice, clearVoiceMessage } from './voice.js';
 
 let inputEl, submitEl, receiptEl;
 
@@ -51,6 +52,8 @@ export function mount() {
         }
     });
 
+    mountVoice(inputEl, submitEl);
+
     delegate(receiptEl, 'click', '[data-role="cap-amend"]', onAmend);
     delegate(receiptEl, 'click', '[data-role="cap-undo"]', onUndo);
     delegate(receiptEl, 'click', '[data-role="cap-suggest-accept"]', onSuggestAccept);
@@ -60,6 +63,7 @@ export function mount() {
 // ---- capture flow ----------------------------------------------------------
 
 function handleSubmit() {
+    if (submitEl.disabled) return; // the mic is still writing into the box
     const text = (inputEl.value || '').trim();
     if (!text) return;
 
@@ -85,6 +89,7 @@ function handleSubmit() {
     markOutcome(logId, { acceptedIds: okIds });
     if (accepted.length) recordOutcome(accepted);
     inputEl.value = '';
+    clearVoiceMessage();
     renderReceipt(saved, result.unmatched, errors);
 }
 
