@@ -54,9 +54,13 @@ export const SCHEMA_VERSION = 1;
 
 /**
  * @typedef {object} SyncQueueItem
- * @property {'add' | 'update' | 'delete'} action
- * @property {string} id
+ * @property {'add' | 'update' | 'delete' | 'settings' | 'categories'} action
+ * @property {string} key         Unique per queued change.
+ * @property {string} [id]        Expense id, or 'all' to delete everything.
  * @property {Expense} [expense]
+ * @property {Expense} [base]     The entry as it was before an update/delete.
+ * @property {boolean} [merge]    'categories' only: add ours to the sheet's.
+ * @property {boolean} [tried]    A pull has sent it, but maybe got no answer.
  * @property {string} timestamp
  */
 

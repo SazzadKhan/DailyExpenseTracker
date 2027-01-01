@@ -6,6 +6,7 @@
 import { STORAGE_KEYS, DEFAULT_SETTINGS, DEFAULT_CATEGORIES } from '../core/constants.js';
 import { migrate } from '../core/schema.js';
 import { log } from '../core/log.js';
+import { showToast } from '../core/toast.js';
 
 const $log = log('local-store');
 
@@ -19,11 +20,16 @@ function readJSON(key, fallback) {
     }
 }
 
+/** @returns {boolean} whether it was saved */
 function writeJSON(key, value) {
     try {
         localStorage.setItem(key, JSON.stringify(value));
+        return true;
     } catch (err) {
         $log.error(`write ${key}`, err);
+        // Deferred so the caller's own "Saved!" toast can't replace it.
+        setTimeout(() => showToast('Not saved: this device’s storage is full or blocked. Export your data now, then free some space.', 'error'));
+        return false;
     }
 }
 
@@ -51,6 +57,8 @@ export function loadAll() {
 export const saveExpenses   = (list) => writeJSON(STORAGE_KEYS.EXPENSES, list);
 export const saveCategories = (cats) => writeJSON(STORAGE_KEYS.CATEGORIES, cats);
 export const saveSettings   = (s)    => writeJSON(STORAGE_KEYS.SETTINGS, s);
+export const loadSyncQueue  = ()     => readJSON(STORAGE_KEYS.SYNC_QUEUE, []);
+export const saveSyncQueue  = (q)    => writeJSON(STORAGE_KEYS.SYNC_QUEUE, q);
 
 export function clearAll() {
     [STORAGE_KEYS.EXPENSES, STORAGE_KEYS.CATEGORIES, STORAGE_KEYS.SETTINGS]

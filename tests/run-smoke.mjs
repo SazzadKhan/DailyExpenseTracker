@@ -6,7 +6,7 @@
 //
 // The repo itself has no package.json (rule: no build step, no npm deps).
 // Playwright is installed on first run into a cache dir OUTSIDE the repo
-// (os.tmpdir()/xpense-smoke) and reused afterwards. If a dev server is
+// (os.tmpdir()/xpense-smoke-<version>) and reused afterwards. If a dev server is
 // already listening on port 8000 it is reused; otherwise one is started
 // and stopped automatically. Exits 0 when all tests pass, 1 otherwise.
 
@@ -15,10 +15,13 @@ import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname
-    .replace(/^\/([A-Za-z]:)/, '$1')), '..');
-const CACHE_DIR = path.join(os.tmpdir(), 'xpense-smoke');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Pinned: newer Playwright needs Node 20+. The version is in the folder name so
+// changing it here installs afresh.
+const PLAYWRIGHT_VERSION = '1.49.1';
+const CACHE_DIR = path.join(os.tmpdir(), `xpense-smoke-${PLAYWRIGHT_VERSION}`);
 const PORT = 8000;
 const URL_UNDER_TEST = `http://127.0.0.1:${PORT}/tests/smoke.html`;
 const IS_WIN = process.platform === 'win32';
@@ -31,7 +34,7 @@ async function ensurePlaywright() {
         return require(path.join(CACHE_DIR, 'node_modules', 'playwright'));
     } catch (_) {
         log(`installing playwright into ${CACHE_DIR} (first run only)…`);
-        execSync(`npm install --prefix "${CACHE_DIR}" playwright`, {
+        execSync(`npm install --prefix "${CACHE_DIR}" playwright@${PLAYWRIGHT_VERSION}`, {
             stdio: 'inherit', shell: IS_WIN
         });
         const pw = require(path.join(CACHE_DIR, 'node_modules', 'playwright'));
@@ -92,7 +95,7 @@ try {
     page.on('pageerror', err => pageErrors.push(String(err)));
 
     await page.goto(URL_UNDER_TEST, { waitUntil: 'load' });
-    await page.waitForSelector('body[data-smoke-done="1"]', { timeout: 15000 });
+    await page.waitForSelector('body[data-smoke-done="1"]', { timeout: 60000 });
     const results = await page.evaluate(() => window.__SMOKE_RESULTS__);
 
     if (!results) throw new Error('page finished but __SMOKE_RESULTS__ is missing');

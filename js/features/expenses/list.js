@@ -6,7 +6,7 @@
 // Reactive: subscribes to EXPENSES_CHANGED / CATEGORIES_CHANGED /
 // SETTINGS_CHANGED so any store mutation re-renders automatically.
 
-import { $, $$ } from '../../core/dom.js';
+import { $, $$, escapeHtml } from '../../core/dom.js';
 import { store } from '../../core/store.js';
 import { EVENTS } from '../../core/events.js';
 import { log } from '../../core/log.js';
@@ -80,11 +80,11 @@ function rowFor(expense) {
     const amountClass = income ? 'income-amount' : 'expense-amount';
 
     tr.innerHTML = `
-        <td>${fmtDate(expense.date)}</td>
-        <td><span class="category-badge" data-category="${expense.category}">${categoryData.icon} ${expense.category}</span></td>
-        <td class="subcategory-text">${expense.subcategory}</td>
+        <td>${escapeHtml(fmtDate(expense.date))}</td>
+        <td><span class="category-badge" data-category="${escapeHtml(expense.category)}">${escapeHtml(categoryData.icon)} ${escapeHtml(expense.category)}</span></td>
+        <td class="subcategory-text">${escapeHtml(expense.subcategory)}</td>
         <td class="${amountClass}">${amountDisplay}</td>
-        <td class="description-text" title="${expense.description || '-'}">${expense.description || '-'}</td>
+        <td class="description-text" title="${escapeHtml(expense.description || '-')}">${escapeHtml(expense.description || '-')}</td>
         <td class="action-buttons">
             <button class="btn-edit">✏️ Edit</button>
             <button class="btn-delete">🗑️ Delete</button>
@@ -109,13 +109,13 @@ function cardFor(expense) {
     const amountClass = income ? 'income-amount' : 'expense-amount';
 
     card.innerHTML = `
-        <div class="expense-card-main" data-category="${expense.category}">
+        <div class="expense-card-main" data-category="${escapeHtml(expense.category)}">
             <div class="expense-card-left">
-                <span class="expense-card-icon">${categoryData.icon}</span>
+                <span class="expense-card-icon">${escapeHtml(categoryData.icon)}</span>
             </div>
             <div class="expense-card-center">
-                <span class="expense-card-title">${expense.subcategory}</span>
-                <span class="expense-card-meta">${fmtDate(expense.date)}${expense.description ? ' · ' + expense.description : ''}</span>
+                <span class="expense-card-title">${escapeHtml(expense.subcategory)}</span>
+                <span class="expense-card-meta">${escapeHtml(fmtDate(expense.date) + (expense.description ? ' · ' + expense.description : ''))}</span>
             </div>
             <span class="expense-card-amount ${amountClass}">${amountDisplay}</span>
         </div>

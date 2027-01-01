@@ -11,7 +11,7 @@
 //   buildSubcategoryChips(name)    rebuild subcat chips for a category.
 //   selectCategory(name)           highlight a category (used by quick-add).
 
-import { $, $$ } from '../../core/dom.js';
+import { $, $$, escapeHtml } from '../../core/dom.js';
 import { store } from '../../core/store.js';
 import { EVENTS } from '../../core/events.js';
 import { log } from '../../core/log.js';
@@ -107,8 +107,8 @@ export function buildCategoryPicker() {
         if (currentCat && currentCat.value === name) tile.classList.add('selected');
         tile.dataset.category = name;
         tile.innerHTML = `
-            <span class="tile-icon">${/** @type {any} */ (data).icon}</span>
-            <span class="tile-name">${name}</span>
+            <span class="tile-icon">${escapeHtml(/** @type {any} */ (data).icon)}</span>
+            <span class="tile-name">${escapeHtml(name)}</span>
         `;
         tile.addEventListener('click', () => selectCategory(name));
         grid.appendChild(tile);

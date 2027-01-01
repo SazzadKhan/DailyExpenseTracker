@@ -77,6 +77,19 @@ export function el(tag, attrs = {}, ...children) {
 }
 
 /**
+ * Make text safe to put inside an HTML template, in content or in a quoted
+ * attribute. Use it on everything the user (or their sheet, or a CSV) wrote:
+ * category names, icons, subcategories, descriptions, ids.
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function escapeHtml(text) {
+    return String(text ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/**
  * Show/hide via the `hidden` attribute. Prefer this over `style.display`.
  * @param {Element} element
  * @param {boolean} visible

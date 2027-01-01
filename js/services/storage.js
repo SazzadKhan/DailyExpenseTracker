@@ -7,16 +7,17 @@
 // This module is only the *cloud mirror* layer.
 
 import { log } from '../core/log.js';
+import { auth } from './auth.js';
 import { sheetsApi } from './sheets-api.js';
 
 const $log = log('storage');
 
 const NULL_BACKEND = {
     name: 'local',
-    async init() { return true; },
     async pullAll() { return null; },
     async pushAll() { /* no-op */ },
     async addExpense() { /* no-op */ },
+    async addExpenses() { /* no-op */ },
     async updateExpense() { /* no-op */ },
     async deleteExpense() { /* no-op */ },
     async deleteAllExpenses() { /* no-op */ },
@@ -27,11 +28,6 @@ const NULL_BACKEND = {
 
 const SHEETS_BACKEND = {
     name: 'sheets',
-
-    async init() {
-        await sheetsApi.findOrCreateSpreadsheet();
-        return true;
-    },
 
     async pullAll() {
         const [expenses, settings, categories] = await Promise.all([
@@ -50,7 +46,8 @@ const SHEETS_BACKEND = {
         ]);
     },
 
-    addExpense(exp)          { return sheetsApi.appendExpense(exp); },
+    addExpense(exp)          { return sheetsApi.appendExpenses([exp]); },
+    addExpenses(list)        { return sheetsApi.appendExpenses(list); },
     updateExpense(exp)       { return sheetsApi.updateExpense(exp); },
     deleteExpense(id)        { return sheetsApi.deleteExpense(id); },
     deleteAllExpenses()      { return sheetsApi.deleteAllExpenses(); },
@@ -61,14 +58,19 @@ const SHEETS_BACKEND = {
 
 export const storage = {
     backend: NULL_BACKEND,
+    /** @type {string|null} whose sheet this tab is connected to */
+    account: null,
 
     isCloud() { return this.backend.name === 'sheets'; },
 
-    useLocal() { this.backend = NULL_BACKEND; },
+    useLocal() { this.backend = NULL_BACKEND; this.account = null; },
 
+    /** @returns {Promise<{created:boolean}>} whether the sheet is new and still lacks this device's entries */
     async useSheets() {
-        await SHEETS_BACKEND.init();
+        const created = await sheetsApi.findOrCreateSpreadsheet();
         this.backend = SHEETS_BACKEND;
+        this.account = auth.getProfile()?.email || null;
+        return { created };
     },
 
     _wrap(fnName, ...args) {
@@ -80,6 +82,7 @@ export const storage = {
     pullAll()                 { return this._wrap('pullAll'); },
     pushAll(state)            { return this._wrap('pushAll', state); },
     addExpense(exp)           { return this._wrap('addExpense', exp); },
+    addExpenses(list)         { return this._wrap('addExpenses', list); },
     updateExpense(exp)        { return this._wrap('updateExpense', exp); },
     deleteExpense(id)         { return this._wrap('deleteExpense', id); },
     deleteAllExpenses()       { return this._wrap('deleteAllExpenses'); },

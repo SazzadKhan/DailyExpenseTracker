@@ -10,8 +10,9 @@ import { showToast } from '../../core/toast.js';
 import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, STORAGE_KEYS } from '../../core/constants.js';
 import { storage } from '../../services/storage.js';
 import { dialog } from '../../services/dialog.js';
-import { pullFromCloud, pushAllToCloud, updateSyncStatus, getLastSyncTime } from '../sync/index.js';
+import { pullFromCloud, pushAllToCloud, updateSyncStatus, getLastSyncTime, withSyncLock } from '../sync/index.js';
 import { saveExpenses, saveSettings as persistSettings, saveCategories as persistCategories } from '../../services/local-store.js';
+import { getQueue, saveQueue, enqueue, isQueueSaved, dropUnsaved, deviceAccount } from '../sync/queue.js';
 import { log } from '../../core/log.js';
 
 const $log = log('auth');
@@ -64,14 +65,15 @@ export function wipeLocalData({ keepSettings = false } = {}) {
 
     try {
         saveExpenses([]);
+        saveQueue([]);
         persistCategories(freshCategories);
         if (!keepSettings) persistSettings(freshSettings);
 
-        // Drop every cached spreadsheet ID — they belong to specific accounts.
+        // Drop every cached spreadsheet ID and note — they belong to specific accounts.
         const toRemove = [];
         for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
-            if (k && k.startsWith(STORAGE_KEYS.SHEET_ID_PREFIX)) toRemove.push(k);
+            if (k && (k.startsWith(STORAGE_KEYS.SHEET_ID_PREFIX) || k.startsWith(STORAGE_KEYS.SHEET_IS_NEW_PREFIX))) toRemove.push(k);
         }
         toRemove.forEach(k => localStorage.removeItem(k));
     } catch (_) {}
@@ -87,6 +89,9 @@ export function wipeLocalData({ keepSettings = false } = {}) {
     );
 }
 
+/** "1 change has not reached" / "3 changes have not reached" */
+const notReached = (n) => (n === 1 ? '1 change has not reached' : `${n} changes have not reached`);
+
 async function activateCloudBackend({ initial = false } = {}) {
 
     try {
@@ -94,46 +99,67 @@ async function activateCloudBackend({ initial = false } = {}) {
 
         const profile = auth.getProfile();
         const newEmail = profile ? profile.email : null;
-        const lastEmail = (() => {
-            try { return localStorage.getItem(LAST_EMAIL_KEY); } catch (_) { return null; }
-        })();
+        const lastEmail = deviceAccount();
         const switchedAccount = !!(newEmail && lastEmail && newEmail !== lastEmail);
 
         if (switchedAccount) {
+            const unsent = getQueue().length;
+            const proceed = unsent === 0 || await dialog.confirm({
+                title: 'Switch account?',
+                message:
+                    `${notReached(unsent)} the Google Sheet of ${lastEmail} yet. Switching to ${newEmail} deletes them from this device.\n\n` +
+                    `To keep them, go back and sign in as ${lastEmail}.`,
+                confirmText: 'Switch anyway',
+                cancelText: 'Go back',
+                tone: 'danger'
+            });
+            if (!proceed) {
+                await auth.signOut();
+                setAuthMode('guest');
+                return;
+            }
             wipeLocalData({ keepSettings: false });
+            // The emptied device is the new account's from here on; tabs still
+            // connected to the old one see this and stop syncing.
+            try { localStorage.setItem(LAST_EMAIL_KEY, newEmail); } catch (_) {}
         }
 
-        await storage.useSheets();
+        // Under the lock, so a sync in this tab can't end up in another sheet halfway.
+        const { created } = await withSyncLock(() => {
+            storage.useLocal();
+            return storage.useSheets();
+        });
+
+        // Entries that belong to no account yet (guest mode) need the user's
+        // say before they go into the sheet. Entries of this same account don't.
+        const localExpenses = store.getState().expenses;
+        let upload = false;
+        if (!initial && !lastEmail && localExpenses.length > 0) {
+            upload = await dialog.confirm({
+                title: 'Upload local data?',
+                message:
+                    `You have ${localExpenses.length} local entries. Upload them to your Google Sheet?\n\n` +
+                    `Choose "Upload" to add them to your sheet, or "Use sheet" to keep only what's already there (these local entries will be removed).`,
+                confirmText: 'Upload',
+                cancelText: 'Use sheet'
+            });
+        } else if (created && lastEmail === newEmail) {
+            upload = true; // Their sheet was deleted; this device has the only copy.
+        }
+        if (upload) {
+            enqueue([
+                ...localExpenses.map(expense => ({ action: 'add', id: expense.id, expense })),
+                { action: 'categories', merge: true }
+            ]);
+        }
+        if (isQueueSaved()) sheetsApi.markSheetFilled();
+
+        // Only now does the local data belong to this account.
         setAuthMode('google');
         if (newEmail) {
             try { localStorage.setItem(LAST_EMAIL_KEY, newEmail); } catch (_) {}
         }
-
-        // First-sign-in migration prompt (per account).
-        const migrationKey = newEmail ? `cloudMigrated:${newEmail}` : null;
-        const alreadyMigrated = migrationKey
-            ? (() => { try { return localStorage.getItem(migrationKey) === '1'; } catch { return false; } })()
-            : false;
-
-        const localExpenses = store.getState().expenses;
-        if (initial === false && !switchedAccount && !alreadyMigrated && localExpenses.length > 0) {
-            const wantsMigrate = await dialog.confirm({
-                title: 'Upload local data?',
-                message:
-                    `You have ${localExpenses.length} local entries. Upload them to your Google Sheet?\n\n` +
-                    `Choose "Upload" to push your local data, or "Use sheet" to keep whatever's already in the sheet (local data may be overwritten).`,
-                confirmText: 'Upload',
-                cancelText: 'Use sheet'
-            });
-            if (wantsMigrate) {
-                await pushAllToCloud();
-            }
-        }
         await pullFromCloud();
-
-        if (migrationKey) {
-            try { localStorage.setItem(migrationKey, '1'); } catch (_) {}
-        }
     } catch (e) {
         $log.error('cloud activation failed', e);
         updateSyncStatus('error');
@@ -199,10 +225,13 @@ function setupAuthUi() {
         }
     };
     const doSignOut = async () => {
+        if (getQueue().length) await pullFromCloud(); // last chance to send them
+        const unsent = getQueue().length;
         const confirmed = await dialog.confirm({
             title: 'Sign out of this device?',
-            message:
-                'Your data stays safe in your Google Sheet on Drive — this only removes the local cached copy so the next person using this browser doesn’t see your data.',
+            message: unsent
+                ? `${notReached(unsent)} your Google Sheet yet and will be lost if you sign out now. Check your connection and try again to keep them.`
+                : 'Your data stays safe in your Google Sheet on Drive — this only removes the local cached copy so the next person using this browser doesn’t see your data.',
             confirmText: 'Sign out',
             tone: 'warn'
         });
@@ -434,6 +463,15 @@ async function initAuthAndStorage() {
 }
 
 export function mount() {
+    // Another tab signed out or switched account: this tab's session is over too.
+    window.addEventListener('storage', (e) => {
+        if (e.key !== LAST_EMAIL_KEY) return;
+        dropUnsaved();
+        if (!storage.isCloud() || storage.account === deviceAccount()) return;
+        storage.useLocal();
+        auth.dropSession();
+    });
+
     // Re-render profile page when the expense list changes (e.g. after a
     // pull/push or local edit).
     store.subscribe(EVENTS.EXPENSES_CHANGED, renderAuthUi);

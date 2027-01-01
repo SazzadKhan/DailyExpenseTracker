@@ -1,7 +1,7 @@
 // js/features/expenses/delete-all.js
 // "Delete all" flow for the History page's red trash button.
 // Branches:
-//   - guest mode: single confirm, wipe local.
+//   - not signed in: single confirm, wipe local + unsent entries.
 //   - signed in:  prompt (1 = everything incl. sheet, 2 = device-only,
 //                          anything else = cancel).
 // The store subscriptions (stats, list, charts, budget) re-render
@@ -12,7 +12,8 @@ import { $ } from '../../core/dom.js';
 import { showToast } from '../../core/toast.js';
 import { storage } from '../../services/storage.js';
 import { dialog } from '../../services/dialog.js';
-import { pullFromCloud, updateSyncStatus } from '../sync/index.js';
+import { pullFromCloud, syncChange } from '../sync/index.js';
+import { getQueue, saveQueue, deviceAccount } from '../sync/queue.js';
 import * as actions from './actions.js';
 
 export async function handleDeleteAll() {
@@ -25,14 +26,19 @@ export async function handleDeleteAll() {
 
     // Guest / not signed in — single, clear confirm.
     if (!storage.isCloud()) {
+        const account = deviceAccount();
         const ok = await dialog.confirm({
             title: `Delete all ${expenses.length} entries?`,
-            message: 'This cannot be undone.',
+            message: account
+                ? `Entries that haven't reached the Google Sheet of ${account} yet are deleted for good. ` +
+                  'Entries already in the sheet stay there and come back when you sign in again.'
+                : 'This cannot be undone.',
             confirmText: 'Delete all',
             tone: 'danger'
         });
         if (!ok) return;
         actions.setAll([]);
+        saveQueue(getQueue().filter(i => i.action !== 'add' && i.action !== 'update'));
         showToast('Local data cleared', 'success');
         return;
     }
@@ -59,16 +65,11 @@ export async function handleDeleteAll() {
         });
         if (!ok) return;
         actions.setAll([]);
-        try {
-            updateSyncStatus('syncing');
-            await storage.deleteAllExpenses();
-            updateSyncStatus('synced');
-        } catch (e) {
-            console.error(e);
-            updateSyncStatus('error');
+        await syncChange({ action: 'delete', id: 'all' }, () => storage.deleteAllExpenses());
+        if (getQueue().some(i => i.id === 'all')) {
             await dialog.alert({
-                title: 'Sheet not cleared',
-                message: 'Local data was cleared, but the Google Sheet could not be cleared. Please try again from the Profile page (Pull / Push).',
+                title: 'Sheet not cleared yet',
+                message: 'Local data was cleared, but your Google Sheet could not be reached. It will be cleared the next time this device syncs.',
                 tone: 'error'
             });
         }

@@ -34,11 +34,52 @@ export function sameExpense(a, b) {
 }
 
 /**
+ * Did another device change this row since we last saw it? Newer queue items
+ * carry the row we started from (`base`); older ones only have the clock.
+ */
+function changedElsewhere(item, remoteItem, lastSync) {
+    if (item.base) return !sameExpense(item.base, remoteItem);
+    const modified = remoteItem.timestamp ? new Date(remoteItem.timestamp) : null;
+    return Boolean(lastSync && modified && modified > lastSync);
+}
+
+/**
+ * Re-apply the user's newest changes on top of a freshly pulled list.
+ * @param {Expense[]} list
+ * @param {import('../../core/schema.js').SyncQueueItem[]} items
+ * @returns {Expense[]}
+ */
+export function replayChanges(list, items) {
+    let out = list;
+    for (const { action, id, expense } of items) {
+        const others = () => out.filter(e => String(e.id) !== String(id));
+        if (action === 'delete') out = id === 'all' ? [] : others();
+        else if (expense) out = [...others(), expense];
+    }
+    return out;
+}
+
+/**
+ * Union of two category sets. `theirs` wins on icon; subcategories are combined.
+ * @param {import('../../core/schema.js').Categories} theirs
+ * @param {import('../../core/schema.js').Categories} ours
+ */
+export function mergeCategories(theirs, ours) {
+    const out = { ...theirs };
+    for (const [name, cat] of Object.entries(ours)) {
+        out[name] = theirs[name]
+            ? { ...theirs[name], subcategories: [...new Set([...theirs[name].subcategories, ...cat.subcategories])] }
+            : cat;
+    }
+    return out;
+}
+
+/**
  * Iterates through the offline queue and resolves conflicts with remote data interactively.
  * @param {Expense[]} remoteExpenses
  * @param {import('../../core/schema.js').SyncQueueItem[]} queue
  * @param {Date|null} lastSync
- * @param {(opts: object) => Promise<boolean>} confirmFn
+ * @param {(opts: object, item: object) => boolean|Promise<boolean>} confirmFn
  * @returns {Promise<Expense[]>}
  */
 export async function resolveConflictQueue(remoteExpenses, queue, lastSync, confirmFn) {
@@ -68,7 +109,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                         confirmText: 'Keep Local',
                         cancelText: 'Use Cloud',
                         tone: 'warn'
-                    });
+                    }, item);
                     if (keepLocal) {
                         resolvedList = resolvedList.map(e => String(e.id) === String(item.id) ? item.expense : e);
                     }
@@ -79,11 +120,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
         } else if (item.action === 'update') {
             if (remoteItem) {
                 if (!sameExpense(item.expense, remoteItem)) {
-                    // Check if cloud version changed since last sync
-                    const remoteModifiedTime = remoteItem.timestamp ? new Date(remoteItem.timestamp) : null;
-                    const remoteChanged = lastSync && remoteModifiedTime && remoteModifiedTime > lastSync;
-
-                    if (remoteChanged) {
+                    if (changedElsewhere(item, remoteItem, lastSync)) {
                         const keepLocal = await confirmFn({
                             title: 'Sync Conflict (Edit)',
                             message: `Transaction was edited on both devices since last sync.\n\n` +
@@ -93,7 +130,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                             confirmText: 'Keep Local',
                             cancelText: 'Use Cloud',
                             tone: 'warn'
-                        });
+                        }, item);
                         if (keepLocal) {
                             resolvedList = resolvedList.map(e => String(e.id) === String(item.id) ? item.expense : e);
                         }
@@ -111,18 +148,14 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                     confirmText: 'Restore',
                     cancelText: 'Keep Deleted',
                     tone: 'warn'
-                });
+                }, item);
                 if (restore) {
                     resolvedList.push(item.expense);
                 }
             }
         } else if (item.action === 'delete') {
             if (remoteItem) {
-                // Deleted locally: check if edited in cloud since last sync
-                const remoteModifiedTime = remoteItem.timestamp ? new Date(remoteItem.timestamp) : null;
-                const remoteChanged = lastSync && remoteModifiedTime && remoteModifiedTime > lastSync;
-
-                if (remoteChanged) {
+                if (changedElsewhere(item, remoteItem, lastSync)) {
                     const keepCloud = await confirmFn({
                         title: 'Sync Conflict (Deleted Locally)',
                         message: `Transaction was deleted locally but edited on another device.\n\n` +
@@ -131,7 +164,7 @@ export async function resolveConflictQueue(remoteExpenses, queue, lastSync, conf
                         confirmText: 'Keep Cloud',
                         cancelText: 'Keep Delete',
                         tone: 'warn'
-                    });
+                    }, item);
                     if (!keepCloud) {
                         resolvedList = resolvedList.filter(e => String(e.id) !== String(item.id));
                     }

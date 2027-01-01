@@ -15,6 +15,8 @@ export const STORAGE_KEYS = Object.freeze({
     SCHEMA_VERSION: 'schemaVersion',
     // expenseSheetId is namespaced per-email: `expenseSheetId:${email}`
     SHEET_ID_PREFIX: 'expenseSheetId:',
+    // Also per-email. Set while a sheet we created still lacks this device's entries.
+    SHEET_IS_NEW_PREFIX: 'sheetIsNew:',
     LAST_SYNC_TIME: 'lastSyncTime',
     SYNC_QUEUE: 'syncQueue',
     // Assistant keys live outside the `settings` object on purpose:

@@ -11,6 +11,7 @@
 // Also mirrored on `window.sheetsApi` for DevTools debugging only.
 
 import { auth } from './auth.js';
+import { STORAGE_KEYS } from '../core/constants.js';
 
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
@@ -19,6 +20,9 @@ const EXPENSE_HEADERS = [
     'id', 'date', 'category', 'subcategory', 'amount',
     'description', 'currency', 'timestamp', 'type'
 ];
+
+/** Give up on a request that never answers, so it can't block later ones. */
+const REQUEST_TIMEOUT_MS = 30_000;
 
 const SHEET_NAME_EXPENSES = 'Expenses';
 const SHEET_NAME_META = 'Meta';
@@ -31,6 +35,7 @@ async function _fetchJson(url, opts = {}) {
     const token = auth.getAccessToken();
     if (!token) throw new Error('Not signed in');
     const res = await fetch(url, {
+        signal: AbortSignal.timeout?.(REQUEST_TIMEOUT_MS),
         ...opts,
         headers: {
             'Authorization': `Bearer ${token}`,
@@ -40,7 +45,9 @@ async function _fetchJson(url, opts = {}) {
     });
     if (!res.ok) {
         const body = await res.text().catch(() => '');
-        throw new Error(`Sheets API ${res.status}: ${body || res.statusText}`);
+        const err = new Error(`Sheets API ${res.status}: ${body || res.statusText}`);
+        /** @type {any} */ (err).status = res.status;
+        throw err;
     }
     return res.status === 204 ? null : res.json();
 }
@@ -80,10 +87,18 @@ const sheetsApi = {
             : null;
     },
 
+    /**
+     * Any failure other than "it's gone" is thrown, not worked around: starting
+     * a new sheet because of a hiccup would hide the user's real one.
+     * @returns {Promise<boolean>} true if we created this sheet and nobody has
+     *   called markSheetFilled() since, even if that was in an earlier visit
+     */
     async findOrCreateSpreadsheet() {
         const profile = auth.getProfile();
         const email = profile ? profile.email : null;
         const cachedKey = _sheetIdKey(email);
+        const isNewKey = STORAGE_KEYS.SHEET_IS_NEW_PREFIX + (email || '');
+        const isNew = () => localStorage.getItem(isNewKey) !== null;
 
         // 1. Try cached id
         const cachedId = localStorage.getItem(cachedKey);
@@ -91,8 +106,9 @@ const sheetsApi = {
             try {
                 await _fetchJson(`${SHEETS_API}/${cachedId}?fields=spreadsheetId`);
                 this._spreadsheetId = cachedId;
-                return cachedId;
+                return isNew();
             } catch (e) {
+                if (e.status !== 404) throw e;
                 console.warn('[sheets] Cached spreadsheet missing, will recreate.', e.message);
                 localStorage.removeItem(cachedKey);
             }
@@ -100,24 +116,22 @@ const sheetsApi = {
 
         // 2. Search Drive for our app's file (drive.file scope only sees files we created)
         const name = `Daily Expense Tracker${email ? ` - ${email}` : ''}`;
-        try {
-            const q = encodeURIComponent(
-                `name='${name.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
-            );
-            const list = await _fetchJson(
-                `${DRIVE_API}?q=${q}&spaces=drive&fields=files(id,name)&pageSize=1`
-            );
-            if (list.files && list.files.length > 0) {
-                this._spreadsheetId = list.files[0].id;
-                localStorage.setItem(cachedKey, this._spreadsheetId);
-                await this._ensureSheets();
-                return this._spreadsheetId;
-            }
-        } catch (e) {
-            console.warn('[sheets] Drive search failed, creating new file.', e.message);
+        const q = encodeURIComponent(
+            `name='${name.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`
+        );
+        const list = await _fetchJson(
+            `${DRIVE_API}?q=${q}&spaces=drive&fields=files(id,name)&pageSize=1`
+        );
+        if (list.files && list.files.length > 0) {
+            this._spreadsheetId = list.files[0].id;
+            await this._ensureSheets();
+            localStorage.setItem(cachedKey, this._spreadsheetId);
+            return isNew();
         }
 
-        // 3. Create a new spreadsheet
+        // 3. Create a new spreadsheet. Noted first: if we get cut off after this,
+        // the next visit must not take the empty sheet for the user's real data.
+        localStorage.setItem(isNewKey, '1');
         const created = await _fetchJson(SHEETS_API, {
             method: 'POST',
             body: JSON.stringify({
@@ -129,7 +143,6 @@ const sheetsApi = {
             })
         });
         this._spreadsheetId = created.spreadsheetId;
-        localStorage.setItem(cachedKey, this._spreadsheetId);
 
         // Write header row
         await _fetchJson(
@@ -139,7 +152,14 @@ const sheetsApi = {
                 body: JSON.stringify({ values: [EXPENSE_HEADERS] })
             }
         );
-        return this._spreadsheetId;
+        // Cached last: a sheet left without its header gets fixed next time.
+        localStorage.setItem(cachedKey, this._spreadsheetId);
+        return true;
+    },
+
+    /** This device's entries are in the new sheet, or safely queued for it. */
+    markSheetFilled() {
+        localStorage.removeItem(STORAGE_KEYS.SHEET_IS_NEW_PREFIX + (auth.getProfile()?.email || ''));
     },
 
     // Make sure both sheets exist + header row is present.
@@ -187,14 +207,14 @@ const sheetsApi = {
         return rows.map(_rowToExpense).filter(e => e && e.id);
     },
 
-    async appendExpense(expense) {
+    async appendExpenses(expenses) {
         if (!this._spreadsheetId) return;
         const range = encodeURIComponent(`${SHEET_NAME_EXPENSES}!A:I`);
         await _fetchJson(
             `${SHEETS_API}/${this._spreadsheetId}/values/${range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
             {
                 method: 'POST',
-                body: JSON.stringify({ values: [_expenseToRow(expense)] })
+                body: JSON.stringify({ values: expenses.map(_expenseToRow) })
             }
         );
     },
@@ -215,7 +235,7 @@ const sheetsApi = {
         const row = await this._findRowIndex(expense.id);
         if (row === -1) {
             // Not found — fall back to append
-            return this.appendExpense(expense);
+            return this.appendExpenses([expense]);
         }
         const range = encodeURIComponent(`${SHEET_NAME_EXPENSES}!A${row}:I${row}`);
         await _fetchJson(

@@ -8,6 +8,7 @@ import { store } from '../../core/store.js';
 import { EVENTS } from '../../core/events.js';
 import { showToast } from '../../core/toast.js';
 import { storage } from '../../services/storage.js';
+import { syncChange } from '../sync/index.js';
 
 function loadForm() {
     const s = store.getState().settings || {};
@@ -39,8 +40,8 @@ function save() {
     };
 
     try { localStorage.setItem('settings', JSON.stringify(next)); } catch (_) {}
-    storage.saveSettings(next);
     store.update({ settings: next }, EVENTS.SETTINGS_CHANGED);
+    syncChange({ action: 'settings' }, () => storage.saveSettings(next));
 
     showToast('Income settings saved!', 'success');
 }

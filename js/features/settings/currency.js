@@ -8,6 +8,7 @@ import { CURRENCIES } from '../../core/constants.js';
 import { store } from '../../core/store.js';
 import { EVENTS } from '../../core/events.js';
 import { storage } from '../../services/storage.js';
+import { syncChange } from '../sync/index.js';
 
 function paintCurrency(code) {
     const sym = (CURRENCIES[code] || CURRENCIES.USD).symbol;
@@ -23,8 +24,8 @@ function handleChange() {
     if (!sel) return;
     const next = { ...(store.getState().settings || {}), currency: sel.value };
     try { localStorage.setItem('settings', JSON.stringify(next)); } catch (_) {}
-    storage.saveSettings(next);
     store.update({ settings: next }, EVENTS.SETTINGS_CHANGED);
+    syncChange({ action: 'settings' }, () => storage.saveSettings(next));
 }
 
 export function mountCurrency() {
